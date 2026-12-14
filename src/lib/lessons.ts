@@ -98,7 +98,7 @@ export const LESSONS: Lesson[] = [
       "A torre anda quantas casas quiser em linha reta: horizontal ou verticalmente, desde que o caminho esteja livre.",
       "Ela captura parando na casa da peça adversária. As torres são muito fortes em colunas abertas e no final da partida.",
     ], demos: [{ fen: "4k3/8/8/8/3R4/8/8/4K3 w - - 0 1", caption: "A torre em d4 controla a coluna d e a fileira 4.", arrows: [["d4", "d8"], ["d4", "d1"], ["d4", "a4"], ["d4", "h4"]] }],
-    exercises: [{ kind: "move", fen: "4k3/3p4/8/8/3R4/8/8/4K3 w - - 0 1", prompt: "Capture o peão com a torre.", solutions: ["d4d7"], hint: "A torre sobe pela coluna d." }],
+    exercises: [{ kind: "move", fen: "7k/3p4/8/8/3R4/8/8/4K3 w - - 0 1", prompt: "Capture o peão com a torre.", solutions: ["d4d7"], hint: "A torre sobe pela coluna d." }],
     quiz: [{ q: "A torre pode andar na diagonal?", o: ["Sim", "Não"], a: 1, w: "Só em linhas retas: horizontal e vertical." }] },
   { id: "2-3", level: 2, title: "O cavalo", text: [
       "O cavalo anda em 'L': duas casas em uma direção e uma na perpendicular. É a única peça que pula sobre as outras.",
@@ -154,7 +154,7 @@ export const LESSONS: Lesson[] = [
       "O roque é um lance especial: o rei anda duas casas em direção a uma torre e a torre pula para o outro lado do rei. Serve para proteger o rei e ativar a torre.",
       "Condições: nem o rei nem a torre podem ter se movido; as casas entre eles devem estar livres; o rei não pode estar em xeque, nem passar por casa atacada, nem terminar em xeque.",
     ], demos: [{ fen: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1", caption: "Roque curto: Rg1 e Tf1. Roque longo: Rc1 e Td1.", arrows: [["e1", "g1"], ["e1", "c1"]] }],
-    exercises: [{ kind: "move", fen: "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", prompt: "Faça o roque curto (lado do rei).", solutions: ["e1g1"], hint: "Mova o rei duas casas para a direita (e1→g1)." }],
+    exercises: [{ kind: "move", fen: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1", prompt: "Faça o roque curto (lado do rei).", solutions: ["e1g1"], hint: "Mova o rei duas casas para a direita (e1→g1)." }],
     quiz: [{ q: "Pode-se rocar se o rei está em xeque?", o: ["Sim", "Não"], a: 1, w: "Não: não se pode rocar saindo de xeque, passando por xeque ou caindo em xeque." }] },
   { id: "3-5", level: 3, title: "En passant", text: [
       "Se um peão avança duas casas e para ao lado de um peão adversário, este pode capturá-lo 'de passagem' como se ele tivesse andado apenas uma casa.",
@@ -224,7 +224,7 @@ export const LESSONS: Lesson[] = [
       "Cravada: uma peça não pode se mover porque deixaria uma peça mais valiosa (ou o rei) exposta atrás dela. Cravada ao rei é absoluta: a peça não pode mover-se de jeito nenhum.",
       "Ataque peças cravadas: elas não podem fugir nem proteger como antes.",
     ], demos: [{ fen: "4k3/3q4/8/8/8/8/8/4KB2 w - - 0 1", caption: "Bb5 crava a dama ao rei.", arrows: [["f1", "b5"]] }],
-    exercises: [{ kind: "move", fen: "4k3/3q4/8/8/8/8/8/4KB2 w - - 0 1", prompt: "Crave a dama preta ao rei.", solutions: ["f1b5"], hint: "O bispo vai para b5." }],
+    exercises: [{ kind: "move", fen: "4k3/3q4/8/8/P7/8/8/4KB2 w - - 0 1", prompt: "Crave a dama preta ao rei.", solutions: ["f1b5"], hint: "O bispo vai para b5." }],
     quiz: [{ q: "Uma peça cravada ao rei pode se mover?", o: ["Sim", "Não, é ilegal", "Só capturando", "Só recuando"], a: 1, w: "Seria deixar o rei em xeque." }] },
   { id: "5-3", level: 5, title: "Espetada", text: [
       "Espetada é o contrário da cravada: a peça mais valiosa fica na frente, é forçada a sair, e você captura a peça de trás.",
