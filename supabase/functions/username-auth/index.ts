@@ -1,19 +1,11 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { AUTH_METHODS, preflightResponse, withCors } from "../_shared/cors.ts";
 import { normalizeRecoveryCode, normalizeUsername, RECOVERY_CODE_COUNT } from "../../../src/lib/auth-input.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? Deno.env.get("NEXT_PUBLIC_SUPABASE_URL") ?? "";
 const publishableKey = Deno.env.get("SUPABASE_ANON_KEY") ?? Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const admin = supabaseUrl && serviceRoleKey
-  ? createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } })
-  : null;
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, apikey, x-client-info, content-type, x-supabase-api-version",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Max-Age": "86400",
-  "Content-Type": "application/json; charset=utf-8",
-};
+let admin: ReturnType<typeof createClient> | null = null;
 const PASSWORD_MIN = 12;
 const PASSWORD_MAX = 128;
 const INTERNAL_AUTH_DOMAIN = "accounts.ultimate-chess.invalid";
@@ -30,11 +22,15 @@ let rateLimitPepper: Promise<CryptoKey> | null = null;
 type AuthBody = Record<string, unknown>;
 
 function json(data: unknown, status = 200) {
-  return new Response(JSON.stringify(data), { status, headers: corsHeaders });
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
 }
 
 function database() {
-  if (!admin) throw new Error("Supabase Auth service configuration is missing.");
+  if (!supabaseUrl || !serviceRoleKey) throw new Error("Supabase Auth service configuration is missing.");
+  admin ??= createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
   return admin;
 }
 
@@ -315,33 +311,37 @@ async function currentPlayer(req: Request) {
   return player;
 }
 
-async function handler(req: Request) {
-  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
-  if (!admin) return json({ error: "O backend Supabase ainda não está pronto." }, 503);
+async function route(req: Request) {
+  if (!supabaseUrl || !serviceRoleKey) return json({ error: "O backend Supabase ainda não está pronto." }, 503);
+  if (req.method === "GET") {
+    const me = await currentPlayer(req);
+    return json({ me });
+  }
+  if (req.method !== "POST") return json({ error: "Método não permitido." }, 405);
 
+  let parsed: Awaited<ReturnType<typeof readBody>>;
   try {
-    if (req.method === "GET") {
-      const me = await currentPlayer(req);
-      return json({ me });
-    }
-    if (req.method !== "POST") return json({ error: "Método não permitido." }, 405);
+    parsed = await readBody(req);
+  } catch {
+    return json({ error: "Solicitação inválida." }, 400);
+  }
+  if (parsed.tooLarge) return json({ error: "Solicitação muito grande." }, 413);
+  const body = parsed.body;
+  if (!body) return json({ error: "Solicitação inválida." }, 400);
+  if (body.action === "register") return await register(req, body);
+  if (body.action === "login") return await login(req, body);
+  if (body.action === "recover") return await recover(req, body);
+  return json({ error: "Ação de autenticação desconhecida." }, 400);
+}
 
-    let parsed: Awaited<ReturnType<typeof readBody>>;
-    try {
-      parsed = await readBody(req);
-    } catch {
-      return json({ error: "Solicitação inválida." }, 400);
-    }
-    if (parsed.tooLarge) return json({ error: "Solicitação muito grande." }, 413);
-    const body = parsed.body;
-    if (!body) return json({ error: "Solicitação inválida." }, 400);
-    if (body.action === "register") return await register(req, body);
-    if (body.action === "login") return await login(req, body);
-    if (body.action === "recover") return await recover(req, body);
-    return json({ error: "Ação de autenticação desconhecida." }, 400);
+async function handler(req: Request) {
+  // Preflight must not depend on auth state or backend credentials.
+  if (req.method === "OPTIONS") return preflightResponse(req, AUTH_METHODS);
+  try {
+    return withCors(req, await route(req), AUTH_METHODS);
   } catch (error) {
     console.error("Username auth function error:", error);
-    return json({ error: "Erro interno de autenticação." }, 500);
+    return withCors(req, json({ error: "Erro interno de autenticação." }, 500), AUTH_METHODS);
   }
 }
 

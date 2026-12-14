@@ -42,14 +42,23 @@ jobs:
       - name: Type-check
         run: npm run typecheck
 
-      - name: Auth and private-game security tests
-        run: npm run test:auth && npm run test:security
+      - name: Auth, game-security, and API CORS tests
+        run: npm run test:auth && npm run test:security && npm run test:api-cors
 
       - name: Build Supabase Edge Function bundles
         run: |
           npm run build:supabase-function
           node --input-type=module --check < supabase/functions/ultimate-chess-api/.generated.js
           node --input-type=module --check < supabase/functions/username-auth/.generated.js
+
+      - name: Smoke-test the live Supabase API
+        run: npm run test:api-production
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+
+      - name: Smoke-test published GitHub Pages routes
+        run: npm run test:pages-production
 
       - name: Build static site for the repository path
         run: npm run build:pages

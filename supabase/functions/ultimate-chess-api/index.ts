@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { API_METHODS, preflightResponse, withCors } from "../_shared/cors.ts";
 import { canAccessGame, newGameCode } from "../../../src/lib/game-access.ts";
 import { makeGame } from "../../../src/lib/game.ts";
 import { configFor, variantTitle } from "../../../src/lib/variants.ts";
@@ -24,24 +25,18 @@ type TournamentRow = {
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? Deno.env.get("NEXT_PUBLIC_SUPABASE_URL") ?? "";
 const publishableKey = Deno.env.get("SUPABASE_ANON_KEY") ?? Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const admin = supabaseUrl && serviceRoleKey
-  ? createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } })
-  : null;
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, apikey, x-client-info, content-type, x-supabase-api-version",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Max-Age": "86400",
-  "Content-Type": "application/json; charset=utf-8",
-};
+let admin: ReturnType<typeof createClient> | null = null;
 
 function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), { status, headers: corsHeaders });
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
 }
 
 function database() {
-  if (!admin) throw new Error("Supabase Edge Function service configuration is missing.");
+  if (!supabaseUrl || !serviceRoleKey) throw new Error("Supabase Edge Function service configuration is missing.");
+  admin ??= createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
   return admin;
 }
 
@@ -814,32 +809,37 @@ function routePath(req: Request) {
   return index >= 0 ? pathname.slice(index + marker.length) || "/" : pathname;
 }
 
-async function handler(req: Request): Promise<Response> {
-  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
-  if (!admin) return json({ error: "O backend Supabase ainda não está pronto." }, 503);
+async function route(req: Request): Promise<Response> {
+  if (!supabaseUrl || !serviceRoleKey) return json({ error: "O backend Supabase ainda não está pronto." }, 503);
   const path = routePath(req);
+  if (path === "/api/health" && req.method === "GET") return await health();
+  if (path === "/api/auth") return json({ error: "Autenticação migrada para username-auth." }, 410);
+  const me = await currentPlayer(req);
+  if (path === "/api/games") {
+    if (req.method === "GET") return await gamesList(req, me);
+    if (req.method === "POST") return await createGame(req, me);
+  }
+  const gameMatch = path.match(/^\/api\/games\/([^/]+)$/);
+  if (gameMatch) return await gameRoute(req, decodeURIComponent(gameMatch[1]), me);
+  if (path === "/api/social") {
+    if (req.method === "GET") return await socialGet(me);
+    if (req.method === "POST") return await socialPost(req, me);
+  }
+  if (path === "/api/creations") return await creationsRoute(req, me);
+  if (path === "/api/tournaments") return await tournamentsRoute(req, me);
+  const tournamentMatch = path.match(/^\/api\/tournaments\/([^/]+)$/);
+  if (tournamentMatch) return await tournamentDetail(req, Number(decodeURIComponent(tournamentMatch[1])), me);
+  return json({ error: "Rota não encontrada." }, 404);
+}
+
+async function handler(req: Request): Promise<Response> {
+  // Preflight is intentionally handled before routing, auth, session, or database access.
+  if (req.method === "OPTIONS") return preflightResponse(req, API_METHODS);
   try {
-    if (path === "/api/health" && req.method === "GET") return await health();
-    if (path === "/api/auth") return json({ error: "Autenticação migrada para username-auth." }, 410);
-    const me = await currentPlayer(req);
-    if (path === "/api/games") {
-      if (req.method === "GET") return await gamesList(req, me);
-      if (req.method === "POST") return await createGame(req, me);
-    }
-    const gameMatch = path.match(/^\/api\/games\/([^/]+)$/);
-    if (gameMatch) return await gameRoute(req, decodeURIComponent(gameMatch[1]), me);
-    if (path === "/api/social") {
-      if (req.method === "GET") return await socialGet(me);
-      if (req.method === "POST") return await socialPost(req, me);
-    }
-    if (path === "/api/creations") return await creationsRoute(req, me);
-    if (path === "/api/tournaments") return await tournamentsRoute(req, me);
-    const tournamentMatch = path.match(/^\/api\/tournaments\/([^/]+)$/);
-    if (tournamentMatch) return await tournamentDetail(req, Number(decodeURIComponent(tournamentMatch[1])), me);
-    return json({ error: "Rota não encontrada." }, 404);
+    return withCors(req, await route(req), API_METHODS);
   } catch (error) {
     console.error("Ultimate Chess Edge API error:", error);
-    return json({ error: "Erro interno do backend Supabase." }, 500);
+    return withCors(req, json({ error: "Erro interno do backend Supabase." }, 500), API_METHODS);
   }
 }
 

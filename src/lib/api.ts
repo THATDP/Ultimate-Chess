@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ONLINE_ENABLED, PAGES_BACKEND_MESSAGE, SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "@/lib/deployment";
 import { supabase } from "@/lib/supabase-browser";
 
@@ -20,16 +20,26 @@ export async function api<T = Record<string, unknown>>(url: string, body?: unkno
     const { data } = supabase ? await supabase.auth.getSession() : { data: { session: null } };
     if (data.session?.access_token) headers.Authorization = `Bearer ${data.session.access_token}`;
 
-    const r = await fetch(requestUrl(url), {
+    const response = await fetch(requestUrl(url), {
       method: method || (body !== undefined ? "POST" : "GET"),
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok && !j.error) return { error: `Erro ${r.status}` } as T & { error?: string };
-    return j;
-  } catch {
+    const payload: unknown = await response.json().catch(() => null);
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return { error: response.ok ? "Resposta inválida do servidor Supabase." : `Erro ${response.status}` } as T & { error?: string };
+    }
+    const result = payload as Record<string, unknown>;
+    if (!response.ok || typeof result.error === "string") {
+      return { error: typeof result.error === "string" ? result.error : `Erro ${response.status}` } as T & { error?: string };
+    }
+    return result as T & { error?: string };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      return { error: "A solicitação ao servidor Supabase expirou." } as T & { error?: string };
+    }
     return { error: "Sem conexão com o servidor Supabase." } as T & { error?: string };
   }
 }
@@ -37,21 +47,30 @@ export async function api<T = Record<string, unknown>>(url: string, body?: unkno
 export function useMe() {
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(ONLINE_ENABLED);
+  const [error, setError] = useState<string | null>(null);
   const refresh = useCallback(async () => {
     if (!ONLINE_ENABLED) {
       setMe(null);
       setLoading(false);
+      setError(PAGES_BACKEND_MESSAGE);
       return;
     }
-    const r = await api<{ me: Me | null }>("/api/auth");
-    setMe(r.me ?? null);
+    setLoading(true);
+    const response = await api<{ me: Me | null }>("/api/auth");
+    if (response.error) {
+      // Keep the last known session profile visible, but report that it could not be refreshed.
+      setError(response.error);
+    } else {
+      setMe(response.me ?? null);
+      setError(null);
+    }
     setLoading(false);
   }, []);
   useEffect(() => {
     const timer = window.setTimeout(() => { void refresh(); }, 0);
     return () => window.clearTimeout(timer);
   }, [refresh]);
-  return { me, loading, refresh };
+  return { me, loading, error, refresh };
 }
 
 function realtimeTables(url: string): string[] {
@@ -63,21 +82,55 @@ function realtimeTables(url: string): string[] {
 }
 
 export function usePoll<T>(url: string | null, ms: number) {
-  const [data, setData] = useState<(T & { error?: string }) | null>(null);
-  const load = useCallback(async () => {
-    if (!url || !ONLINE_ENABLED) return;
-    const r = await api<T>(url);
-    setData(r);
-  }, [url]);
+  const [state, setState] = useState<{ url: string | null; data: T | null; loading: boolean; error: string | null }>(() => ({
+    url,
+    data: null,
+    loading: Boolean(url && ONLINE_ENABLED),
+    error: null,
+  }));
+  const pollRef = useRef<(() => Promise<void>) | null>(null);
+  const visibleState = state.url === url ? state : {
+    url,
+    data: null,
+    loading: Boolean(url && ONLINE_ENABLED),
+    error: null,
+  };
+
   useEffect(() => {
-    if (!url || !ONLINE_ENABLED) return;
-    let stop = false;
+    if (!url || !ONLINE_ENABLED) {
+      pollRef.current = null;
+      return;
+    }
+
+    let stopped = false;
+    let inFlight = false;
     const tick = async () => {
-      if (stop) return;
-      await load();
+      if (stopped || inFlight) return;
+      inFlight = true;
+      try {
+        const response = await api<T>(url);
+        if (stopped) return;
+        setState((previous) => {
+          const previousData = previous.url === url ? previous.data : null;
+          return response.error
+            ? { url, data: previousData, loading: false, error: response.error }
+            : { url, data: response as T, loading: false, error: null };
+        });
+      } catch {
+        if (!stopped) setState((previous) => ({
+          url,
+          data: previous.url === url ? previous.data : null,
+          loading: false,
+          error: "Sem conexão com o servidor Supabase.",
+        }));
+      } finally {
+        inFlight = false;
+      }
     };
+
+    pollRef.current = tick;
     void tick();
-    const t = setInterval(tick, ms);
+    const interval = window.setInterval(() => { void tick(); }, ms);
     const tables = realtimeTables(url);
     const channel = supabase && tables.length
       ? tables.reduce(
@@ -87,10 +140,15 @@ export function usePoll<T>(url: string | null, ms: number) {
       : null;
     channel?.subscribe();
     return () => {
-      stop = true;
-      clearInterval(t);
+      stopped = true;
+      window.clearInterval(interval);
+      if (pollRef.current === tick) pollRef.current = null;
       if (channel && supabase) void supabase.removeChannel(channel);
     };
-  }, [url, ms, load]);
-  return { data, reload: load };
+  }, [url, ms]);
+
+  const reload = useCallback(async () => {
+    await pollRef.current?.();
+  }, []);
+  return { data: visibleState.data, loading: visibleState.loading, error: visibleState.error, reload };
 }
