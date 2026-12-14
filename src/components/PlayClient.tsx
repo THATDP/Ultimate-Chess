@@ -42,10 +42,38 @@ export function Clock({ ms, active, label }: { ms: number | null; active: boolea
 }
 
 export default function PlayClient({ initial, lockVariant, onFinish, extraSide, autoStart, title, hideSetup }: { initial?: Partial<PlayConfig>; lockVariant?: boolean; onFinish?: (result: string, human: "w" | "b" | "both", reason: string) => void; extraSide?: ReactNode; autoStart?: boolean; title?: string; hideSetup?: boolean }) {
-  const [cfg, setCfg] = useState<PlayConfig>({ variant: "standard", mode: "ai", color: "w", personaId: "casual", level: 3, min: 5, inc: 0, ...initial });
+  const [s] = useSettings();
+  const initialVariant = initial?.variant;
+  const initialMode = initial?.mode;
+  const initialColor = initial?.color;
+  const initialPersonaId = initial?.personaId;
+  const initialLevel = initial?.level;
+  const initialMin = initial?.min;
+  const initialInc = initial?.inc;
+  const initialStartFen = initial?.startFen;
+  const defaultConfig = useMemo<PlayConfig>(() => ({
+    variant: initialVariant ?? s.defaultVariant, mode: initialMode ?? s.defaultMode,
+    color: initialColor ?? s.defaultColor, personaId: initialPersonaId ?? s.defaultPersonaId,
+    level: initialLevel ?? s.defaultLevel, min: initialMin ?? s.defaultMin,
+    inc: initialInc ?? s.defaultInc, ...(initialStartFen === undefined ? {} : { startFen: initialStartFen }),
+  }), [s.defaultVariant, s.defaultMode, s.defaultColor, s.defaultPersonaId, s.defaultLevel, s.defaultMin, s.defaultInc, initialVariant, initialMode, initialColor, initialPersonaId, initialLevel, initialMin, initialInc, initialStartFen]);
+  const [cfgOverrides, setCfgOverrides] = useState<Partial<PlayConfig>>({});
+  const setupConfig = useMemo(() => ({ ...defaultConfig, ...cfgOverrides }), [defaultConfig, cfgOverrides]);
+  const [activeConfig, setActiveConfig] = useState<PlayConfig | null>(null);
+  const cfg = activeConfig ?? setupConfig;
+  const setCfg = useCallback((value: PlayConfig | ((previous: PlayConfig) => PlayConfig)) => {
+    setCfgOverrides((previous) => {
+      const current = { ...defaultConfig, ...previous };
+      const next = typeof value === "function" ? value(current) : value;
+      const overrides: Partial<PlayConfig> = {};
+      for (const key of Object.keys(defaultConfig) as (keyof PlayConfig)[]) {
+        if (next[key] !== defaultConfig[key]) Object.assign(overrides, { [key]: next[key] });
+      }
+      return overrides;
+    });
+  }, [defaultConfig]);
   const [customs] = useCustomOpponents();
   const [customEng] = useCustomEngines();
-  const [s] = useSettings();
   const engines: EngineDef[] = useMemo(() => [...BASE_ENGINES, ...customEng.map((e) => ({ id: e.id, name: e.name, kind: "uci" as const, url: e.url, desc: "Motor UCI personalizado", custom: true }))], [customEng]);
   const personas: Persona[] = useMemo(() => [...PERSONAS, ...customs], [customs]);
   const persona = personas.find((p) => p.id === cfg.personaId) || PERSONAS[1];
@@ -67,8 +95,11 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
 
   const start = useCallback(() => {
     try {
-      const g = makeGame(cfg.variant, cfg.startFen);
-      const h: "w" | "b" | "both" = cfg.mode === "local" ? "both" : cfg.color === "r" ? (Math.random() < 0.5 ? "w" : "b") : cfg.color;
+      const config = cfg;
+      const g = makeGame(config.variant, config.startFen);
+      const h: "w" | "b" | "both" = config.mode === "local" ? "both" : config.color === "r" ? (Math.random() < 0.5 ? "w" : "b") : config.color;
+      // Freeze the setup choice so a settings change cannot alter an active game.
+      setActiveConfig(config);
       token.current++;
       saved.current = false;
       setGame(g);
@@ -89,8 +120,10 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
   }, [cfg, timed, s.sounds, s.volume]);
 
   useEffect(() => {
-    if (autoStart && !game) start();
-  }, [autoStart]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!autoStart || game) return;
+    const timer = window.setTimeout(() => start(), 0);
+    return () => window.clearTimeout(timer);
+  }, [autoStart, game, start]);
 
   const status = game ? forced ? { over: true, result: forced.result, reason: forced.reason } : game.status() : null;
   const over = !!status?.over;
@@ -141,6 +174,8 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
   useEffect(() => {
     if (!game || over || cfg.mode !== "ai" || human === "both" || turn === human) return;
     const my = ++token.current;
+    // The engine request is an external async task; this effect owns its pending UI state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setThinking(true);
     (async () => {
       try {
@@ -346,7 +381,7 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
               <button className="btn" onClick={askHint} disabled={game.variantId !== "standard" || over || !canMove}>💡 Dica</button>
               <button className="btn" onClick={offerDraw} disabled={over}>🤝 Empate</button>
               <button className="btn btn-danger" onClick={resign} disabled={over}>🏳 Abandonar</button>
-              <button className="btn col-span-2" onClick={() => { token.current++; setGame(null); setThinking(false); }}>Nova partida / configurar</button>
+              <button className="btn col-span-2" onClick={() => { token.current++; setActiveConfig(null); setGame(null); setThinking(false); }}>Nova partida / configurar</button>
             </div>
           </div>
         }

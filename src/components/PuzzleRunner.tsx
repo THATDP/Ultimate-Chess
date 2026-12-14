@@ -60,7 +60,7 @@ export default function PuzzleRunner({ cat, count, seed, onDone, onResult }: { c
   }, [cat, count, seed]);
 
   const pz = all?.[idx];
-  const game = useMemo(() => (pz ? new ClassicGame(pz.fen) : null), [pz, idx]);
+  const game = useMemo(() => (pz ? new ClassicGame(pz.fen) : null), [pz]);
   const orientation = pz ? (pz.fen.split(" ")[1] as "w" | "b") : "w";
 
   const record = useCallback((ok: boolean) => {

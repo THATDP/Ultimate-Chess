@@ -1,6 +1,7 @@
 "use client";
-import { useCallback, useSyncExternalStore, useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore, useEffect, useMemo, useState } from "react";
 import type { Persona } from "./engines";
+import { isCustomPieceSet, isHexColor, isProductTheme, type CustomPieceSet, type ProductTheme } from "./themes";
 
 const cache = new Map<string, { raw: string | null; val: unknown }>();
 function read<T>(key: string, initial: T): T {
@@ -51,12 +52,25 @@ export function useLocal<T>(key: string, initial: T) {
 }
 export function useMounted() {
   const [m, setM] = useState(false);
-  useEffect(() => setM(true), []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setM(true), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   return m;
 }
 
 export interface Settings {
   theme: "dark" | "light";
+  appTheme: string;
+  customThemes: ProductTheme[];
+  customPieceSets: CustomPieceSet[];
+  defaultVariant: string;
+  defaultMode: "ai" | "local";
+  defaultColor: "w" | "b" | "r";
+  defaultPersonaId: string;
+  defaultLevel: number;
+  defaultMin: number;
+  defaultInc: number;
   accent: string;
   boardTheme: string;
   pieceSet: string;
@@ -74,10 +88,49 @@ export interface Settings {
   shortcuts: boolean;
 }
 export const DEFAULT_SETTINGS: Settings = {
-  theme: "dark", accent: "#f5b942", boardTheme: "classico", pieceSet: "cburnett", scenario: "minimalista", sounds: true, volume: 0.5, animations: true, animMs: 220,
+  theme: "dark", appTheme: "ultimate", customThemes: [], customPieceSets: [], defaultVariant: "standard", defaultMode: "ai", defaultColor: "w", defaultPersonaId: "casual", defaultLevel: 3, defaultMin: 5, defaultInc: 0, accent: "#f5b942", boardTheme: "classico", pieceSet: "cburnett", scenario: "minimalista", sounds: true, volume: 0.5, animations: true, animMs: 220,
   coords: true, highlights: true, legalDots: true, compact: false, mode3d: false, autoQueen: false, shortcuts: true,
 };
-export const useSettings = () => useLocal<Settings>("uc.settings", DEFAULT_SETTINGS);
+
+function normalizeSettings(value: unknown): Settings {
+  const saved = value && typeof value === "object" && !Array.isArray(value) ? value as Partial<Settings> : {};
+  const volume = Number(saved.volume);
+  const animMs = Number(saved.animMs);
+  const defaultLevel = Number(saved.defaultLevel);
+  const defaultMin = Number(saved.defaultMin);
+  const defaultInc = Number(saved.defaultInc);
+  return {
+    ...DEFAULT_SETTINGS,
+    ...saved,
+    theme: saved.theme === "light" ? "light" : "dark",
+    appTheme: typeof saved.appTheme === "string" ? saved.appTheme : DEFAULT_SETTINGS.appTheme,
+    customThemes: Array.isArray(saved.customThemes) ? saved.customThemes.filter(isProductTheme).slice(-30) : [],
+    customPieceSets: Array.isArray(saved.customPieceSets) ? saved.customPieceSets.filter(isCustomPieceSet).slice(-30) : [],
+    defaultVariant: typeof saved.defaultVariant === "string" ? saved.defaultVariant : DEFAULT_SETTINGS.defaultVariant,
+    defaultMode: saved.defaultMode === "local" ? "local" : "ai",
+    defaultColor: saved.defaultColor === "b" || saved.defaultColor === "r" ? saved.defaultColor : "w",
+    defaultPersonaId: typeof saved.defaultPersonaId === "string" ? saved.defaultPersonaId : DEFAULT_SETTINGS.defaultPersonaId,
+    defaultLevel: Number.isFinite(defaultLevel) ? Math.max(1, Math.min(5, Math.round(defaultLevel))) : DEFAULT_SETTINGS.defaultLevel,
+    defaultMin: Number.isFinite(defaultMin) ? Math.max(0, Math.min(180, Math.round(defaultMin))) : DEFAULT_SETTINGS.defaultMin,
+    defaultInc: Number.isFinite(defaultInc) ? Math.max(0, Math.min(60, Math.round(defaultInc))) : DEFAULT_SETTINGS.defaultInc,
+    accent: isHexColor(saved.accent) ? saved.accent : DEFAULT_SETTINGS.accent,
+    volume: Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : DEFAULT_SETTINGS.volume,
+    animMs: Number.isFinite(animMs) ? Math.max(60, Math.min(600, Math.round(animMs / 20) * 20)) : DEFAULT_SETTINGS.animMs,
+  };
+}
+
+export function useSettings() {
+  const [stored, setStored] = useLocal<Settings>("uc.settings", DEFAULT_SETTINGS);
+  const settings = useMemo(() => normalizeSettings(stored), [stored]);
+  const setSettings = useCallback((value: Settings | ((previous: Settings) => Settings)) => {
+    setStored((previous) => {
+      const normalized = normalizeSettings(previous);
+      const next = typeof value === "function" ? value(normalized) : value;
+      return normalizeSettings(next);
+    });
+  }, [setStored]);
+  return [settings, setSettings] as const;
+}
 
 // ---- dados locais ----
 export interface SavedGame { id: string; pgn: string; variant: string; result: string; white: string; black: string; date: number; reason: string }

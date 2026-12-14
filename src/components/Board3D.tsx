@@ -2,7 +2,7 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { BOARD_MAP, PIECE_SET_MAP, SCENARIO_MAP } from "@/lib/themes";
+import { resolveBoardTheme, resolvePieceSet, SCENARIO_MAP } from "@/lib/themes";
 import type { BoardProps } from "./Board2D";
 
 export type CamView = "auto" | "top" | "side" | "white" | "black";
@@ -19,7 +19,10 @@ const PROFILES: Record<string, [number, number][]> = {
 const knightShape = () => {
   const s = new THREE.Shape();
   s.moveTo(-0.22, 0); s.lineTo(0.24, 0); s.lineTo(0.2, 0.3); s.lineTo(0.3, 0.5); s.lineTo(0.26, 0.64); s.lineTo(0.02, 0.76); s.lineTo(-0.04, 0.9); s.lineTo(-0.12, 0.76); s.lineTo(-0.26, 0.45); s.closePath();
-  return new THREE.ExtrudeGeometry(s, { depth: 0.24, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2 });
+  const geometry = new THREE.ExtrudeGeometry(s, { depth: 0.24, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2 });
+  geometry.center();
+  geometry.computeVertexNormals();
+  return geometry;
 };
 const geoCache = new Map<string, THREE.BufferGeometry>();
 const G = (k: string, f: () => THREE.BufferGeometry) => {
@@ -56,7 +59,6 @@ function buildPiece(t: string, c: "w" | "b", mat: THREE.Material): THREE.Group {
   };
   const knight = (y: number, s: number) => {
     const m = add(G("n", knightShape), y, 0, 0, s);
-    m.geometry.center();
     m.position.y = y + 0.4 * s;
     m.rotation.y = c === "w" ? -Math.PI / 2 : Math.PI / 2;
   };
@@ -85,12 +87,12 @@ export default function Board3D(props: Props) {
   const mount = useRef<HTMLDivElement>(null);
   const st = useRef<{ sync: (p: Props) => void; view: (v: CamView, o: "w" | "b") => void } | null>(null);
   const propsRef = useRef(props);
-  propsRef.current = props;
   const { width: W, height: H, settings } = props;
   const scenario = SCENARIO_MAP[settings.scenario] || SCENARIO_MAP.minimalista;
-  const theme = BOARD_MAP[settings.boardTheme] || BOARD_MAP.classico;
-  const set = PIECE_SET_MAP[settings.pieceSet] || PIECE_SET_MAP.cburnett;
+  const theme = resolveBoardTheme(settings.boardTheme, settings.customThemes);
+  const set = resolvePieceSet(settings.pieceSet, settings.customPieceSets);
 
+  useEffect(() => { propsRef.current = props; }, [props]);
   useEffect(() => {
     const el = mount.current!;
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "default" });
@@ -183,6 +185,14 @@ export default function Board3D(props: Props) {
     };
 
     const sync = (p: Props) => {
+      // Complete interrupted tweens before reconciling a new position. Otherwise a rapid
+      // move/undo can leave two animations fighting over the same piece transform.
+      for (const tween of tweens) {
+        if (tween.done) tween.done();
+        else if (tween.fade) tween.obj.scale.setScalar(tween.to.x);
+        else tween.obj.position.copy(tween.to);
+      }
+      tweens.length = 0;
       const dur = p.settings.animations ? p.settings.animMs * 1.6 : 0;
       const next = new Map(p.pieces.map((x) => [x.sq, x]));
       const kept = new Map<string, Entry>();
@@ -354,7 +364,7 @@ export default function Board3D(props: Props) {
       st.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [W, H, settings.scenario, settings.boardTheme, settings.pieceSet, (props.blocked || []).join(), (props.hazards || []).join()]);
+  }, [W, H, settings.scenario, scenario.sky, scenario.floor, scenario.light, scenario.glow, settings.boardTheme, theme.light, theme.dark, theme.frame, settings.pieceSet, set.mat, (props.blocked || []).join(), (props.hazards || []).join()]);
 
   useEffect(() => {
     st.current?.sync(props);

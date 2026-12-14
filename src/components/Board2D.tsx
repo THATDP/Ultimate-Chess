@@ -1,6 +1,6 @@
 "use client";
-import type { CSSProperties } from "react";
-import { BOARD_MAP, PIECE_SET_MAP, GLYPH, pieceSrc, type PieceSet } from "@/lib/themes";
+import { useId, type CSSProperties } from "react";
+import { resolveBoardTheme, resolvePieceSet, GLYPH, PIECE_NAMES, pieceSrc, type PieceSet } from "@/lib/themes";
 import type { Settings } from "@/lib/store";
 
 export interface BoardProps {
@@ -24,9 +24,10 @@ export interface BoardProps {
 
 export function PieceImg({ t, c, set, size }: { t: string; c: "w" | "b"; set: PieceSet; size?: string }) {
   const filter = c === "w" ? set.filterW : set.filterB;
-  if (!set.dir) {
+  const src = pieceSrc(set, c, t);
+  if (!src || (!set.dir && (t === "a" || t === "c"))) {
     return (
-      <span className="uc-glyph" style={{ color: c === "w" ? "#fff" : "#111", WebkitTextStroke: c === "w" ? "1.2px #222" : "1px #bbb", fontSize: size || "min(7vw, 52px)", position: "relative" }}>
+      <span role="img" aria-label={`${PIECE_NAMES[t] || "Peça"} ${c === "w" ? "branca" : "preta"}`} className="uc-glyph" style={{ color: c === "w" ? "#fff" : "#111", WebkitTextStroke: c === "w" ? "1.2px #222" : "1px #bbb", fontSize: size || "clamp(14px, 74cqi, 52px)", position: "relative" }}>
         {GLYPH[t] || "?"}
         {(t === "a" || t === "c") && <sub style={{ fontSize: ".4em", position: "absolute", right: -2, bottom: 0 }}>{t === "a" ? "A" : "C"}</sub>}
       </span>
@@ -36,10 +37,10 @@ export function PieceImg({ t, c, set, size }: { t: string; c: "w" | "b"; set: Pi
   return (
     <span style={{ position: "relative", width: "100%", height: "100%", display: "block" }}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={pieceSrc(set, c, t)} alt={t} draggable={false} style={style} />
+      <img src={src} alt={`${PIECE_NAMES[t] || "Peça"} ${c === "w" ? "branca" : "preta"}`} draggable={false} style={style} />
       {(t === "a" || t === "c") && (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={pieceSrc(set, c, "n")} alt="n" draggable={false} style={{ ...style, position: "absolute", width: "46%", height: "46%", right: 0, bottom: 0, filter: filter }} />
+        <img src={pieceSrc(set, c, "n")} alt="" aria-hidden="true" draggable={false} style={{ ...style, position: "absolute", width: "46%", height: "46%", right: 0, bottom: 0, filter: filter }} />
       )}
     </span>
   );
@@ -47,8 +48,9 @@ export function PieceImg({ t, c, set, size }: { t: string; c: "w" | "b"; set: Pi
 
 export default function Board2D(p: BoardProps) {
   const { width: W, height: H, settings: s } = p;
-  const theme = BOARD_MAP[s.boardTheme] || BOARD_MAP.classico;
-  const set = PIECE_SET_MAP[s.pieceSet] || PIECE_SET_MAP.cburnett;
+  const theme = resolveBoardTheme(s.boardTheme, s.customThemes);
+  const set = resolvePieceSet(s.pieceSet, s.customPieceSets);
+  const arrowId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const files = Array.from({ length: W }, (_, i) => i);
   const ranks = Array.from({ length: H }, (_, i) => i);
   const dispFiles = p.orientation === "w" ? files : [...files].reverse();
@@ -109,9 +111,11 @@ export default function Board2D(p: BoardProps) {
                       p.onSquare?.(sq);
                     }}
                     className={slide && p.lastMove && p.lastMove[1] === sq ? "uc-slide" : ""}
-                    style={{ position: "absolute", inset: "4%", zIndex: 2, display: "grid", placeItems: "center", cursor: p.movableColor === piece.c ? "grab" : "inherit", ["--dx" as string]: slide ? `${slide.dx * 100}%` : "0", ["--dy" as string]: slide ? `${slide.dy * 100}%` : "0", ["--dur" as string]: `${s.animMs}ms` }}
+                    style={{ position: "absolute", inset: 0, zIndex: 2, display: "grid", placeItems: "center", cursor: p.movableColor === piece.c ? "grab" : "inherit", ["--dx" as string]: slide ? `${slide.dx * 100}%` : "0", ["--dy" as string]: slide ? `${slide.dy * 100}%` : "0", ["--dur" as string]: `${s.animMs}ms` }}
                   >
-                    <PieceImg t={piece.t} c={piece.c} set={set} />
+                    <div style={{ position: "absolute", inset: "4%", display: "grid", placeItems: "center", containerType: "inline-size" }}>
+                      <PieceImg t={piece.t} c={piece.c} set={set} />
+                    </div>
                   </div>
                 )}
                 {tgt && s.legalDots && (tgt === "capture" || piece ? <div style={{ position: "absolute", inset: 2, borderRadius: "50%", border: "4px solid rgba(34,197,94,.75)", zIndex: 4, pointerEvents: "none" }} /> : <div style={{ position: "absolute", left: "34%", top: "34%", width: "32%", height: "32%", borderRadius: "50%", background: "rgba(34,197,94,.7)", zIndex: 4, pointerEvents: "none" }} />)}
@@ -122,14 +126,14 @@ export default function Board2D(p: BoardProps) {
         {p.arrows && p.arrows.length > 0 && (
           <svg viewBox={`0 0 ${W} ${H}`} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 6 }}>
             <defs>
-              <marker id="ah" markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
+              <marker id={`arrow-${arrowId}`} markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
                 <path d="M0,0 L4,2 L0,4 Z" fill="#fb923c" />
               </marker>
             </defs>
             {p.arrows.map(([a, b], i) => {
               const A = center(a);
               const B = center(b);
-              return <line key={i} x1={A.x} y1={A.y} x2={B.x} y2={B.y} stroke="#fb923c" strokeWidth={0.16} strokeOpacity={0.85} markerEnd="url(#ah)" strokeLinecap="round" />;
+              return <line key={i} x1={A.x} y1={A.y} x2={B.x} y2={B.y} stroke="#fb923c" strokeWidth={0.16} strokeOpacity={0.85} markerEnd={`url(#arrow-${arrowId})`} strokeLinecap="round" />;
             })}
           </svg>
         )}

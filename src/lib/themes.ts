@@ -1,11 +1,17 @@
 // Conjuntos de peças (SVGs locais em /public/pieces), tabuleiros e cenários.
+export type PieceMaterial = "wood" | "marble" | "crystal" | "metal" | "ghost" | "fire" | "robot" | "plain" | "gold";
+export type PieceType = "k" | "q" | "r" | "b" | "n" | "p";
+export type PieceAssetKey = `${"w" | "b"}${"K" | "Q" | "R" | "B" | "N" | "P"}`;
+export const PIECE_ASSET_KEYS: readonly PieceAssetKey[] = ["wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP"];
+
 export interface PieceSet {
   id: string;
   name: string;
   dir: string | null; // null = glifos Unicode
   filterW?: string;
   filterB?: string;
-  mat: "wood" | "marble" | "crystal" | "metal" | "ghost" | "fire" | "robot" | "plain" | "gold";
+  customSvg?: Partial<Record<PieceAssetKey, string>>;
+  mat: PieceMaterial;
   license: string;
 }
 export const PIECE_SETS: PieceSet[] = [
@@ -20,12 +26,55 @@ export const PIECE_SETS: PieceSet[] = [
   { id: "spatial", name: "Futurista", dir: "spatial", filterW: "drop-shadow(0 0 4px #22d3ee)", filterB: "drop-shadow(0 0 4px #f0abfc)", mat: "robot", license: "Maurizio Monge · MIT" },
   { id: "minimal", name: "Minimalista", dir: "rhosgfx", mat: "plain", license: "RhosGFX · CC0" },
   { id: "chessnut", name: "Chessnut", dir: "chessnut", mat: "plain", license: "Alexis Luengas · Apache-2.0" },
+  { id: "alpha", name: "Alpha", dir: "alpha", mat: "plain", license: "Lichess Lila · AGPL-3.0 (ver licença em /pieces)" },
+  { id: "papercut", name: "Papercut", dir: "papercut", mat: "wood", license: "Nikoichu / Lichess Lila · AGPL-3.0 (ver licença em /pieces)" },
   { id: "fantasmas", name: "Fantasmas", dir: "celtic", filterW: "grayscale(1) brightness(1.5) opacity(.72) drop-shadow(0 0 7px #e0f2fe)", filterB: "grayscale(1) brightness(.5) opacity(.78) drop-shadow(0 0 7px #7c3aed)", mat: "ghost", license: "Derivado de Celtic (MIT)" },
   { id: "elementais", name: "Elementais (Gelo × Fogo)", dir: "fantasy", filterW: "hue-rotate(150deg) saturate(1.8) brightness(1.15) drop-shadow(0 0 5px #38bdf8)", filterB: "hue-rotate(-40deg) saturate(2.4) brightness(.9) drop-shadow(0 0 5px #f97316)", mat: "fire", license: "Derivado de Fantasy (MIT)" },
   { id: "roboticos", name: "Robóticos", dir: "spatial", filterW: "hue-rotate(80deg) saturate(2.4) brightness(1.1)", filterB: "hue-rotate(300deg) saturate(2.2) brightness(.8)", mat: "robot", license: "Derivado de Spatial (MIT)" },
   { id: "glifos", name: "Glifos Unicode (ultraleve)", dir: null, mat: "plain", license: "Unicode — sem imagens" },
 ];
-export const PIECE_SET_MAP = Object.fromEntries(PIECE_SETS.map((p) => [p.id, p]));
+export const PIECE_SET_MAP = Object.fromEntries(PIECE_SETS.map((p) => [p.id, p])) as Record<string, PieceSet>;
+
+export const PIECE_FINISHES = [
+  { id: "natural", name: "Natural", whiteFilter: undefined, blackFilter: undefined },
+  { id: "ivory", name: "Marfim", whiteFilter: "sepia(.16) saturate(.75) brightness(1.08)", blackFilter: "sepia(.3) saturate(.8) brightness(.72)" },
+  { id: "wood", name: "Madeira", whiteFilter: "sepia(.75) saturate(1.6) brightness(1.02)", blackFilter: "sepia(1) saturate(1.5) brightness(.55) hue-rotate(-10deg)" },
+  { id: "ice", name: "Gelo", whiteFilter: "hue-rotate(155deg) saturate(1.5) brightness(1.14) drop-shadow(0 0 4px #38bdf8)", blackFilter: "hue-rotate(205deg) saturate(1.7) brightness(.78) drop-shadow(0 0 4px #818cf8)" },
+  { id: "jade", name: "Jade", whiteFilter: "hue-rotate(85deg) saturate(1.2) brightness(1.03)", blackFilter: "hue-rotate(90deg) saturate(1.8) brightness(.62)" },
+  { id: "gold", name: "Dourado", whiteFilter: "sepia(1) saturate(1.65) brightness(1.08)", blackFilter: "sepia(.9) saturate(1.55) brightness(.62)" },
+  { id: "rose", name: "Rosa", whiteFilter: "hue-rotate(300deg) saturate(1.35) brightness(1.08)", blackFilter: "hue-rotate(315deg) saturate(1.65) brightness(.68)" },
+  { id: "neon", name: "Neon", whiteFilter: "saturate(1.35) drop-shadow(0 0 5px #67e8f9)", blackFilter: "saturate(1.7) drop-shadow(0 0 5px #c084fc)" },
+] as const;
+export type PieceFinishId = (typeof PIECE_FINISHES)[number]["id"];
+export interface CustomPieceSet {
+  id: string;
+  name: string;
+  baseSetId: string;
+  whiteFinish: PieceFinishId;
+  blackFinish: PieceFinishId;
+  material: PieceMaterial;
+  customSvg?: Partial<Record<PieceAssetKey, string>>;
+}
+export function resolvePieceSet(id: string, customSets: CustomPieceSet[] = []): PieceSet {
+  const builtin = PIECE_SET_MAP[id];
+  if (builtin) return builtin;
+  const custom = customSets.find((set) => set.id === id);
+  if (!custom) return PIECE_SET_MAP.cburnett;
+  const base = PIECE_SET_MAP[custom.baseSetId] ?? PIECE_SET_MAP.cburnett;
+  const white = PIECE_FINISHES.find((finish) => finish.id === custom.whiteFinish);
+  const black = PIECE_FINISHES.find((finish) => finish.id === custom.blackFinish);
+  return {
+    ...base,
+    id: custom.id,
+    name: custom.name,
+    filterW: white?.whiteFilter ?? base.filterW,
+    filterB: black?.blackFilter ?? base.filterB,
+    customSvg: custom.customSvg,
+    mat: custom.material,
+    license: `Personalizado · base: ${base.name} (${base.license})`,
+  };
+}
+
 export const GLYPH: Record<string, string> = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟", a: "♝", c: "♜" };
 export const PIECE_NAMES: Record<string, string> = { k: "Rei", q: "Dama", r: "Torre", b: "Bispo", n: "Cavalo", p: "Peão", a: "Arcebispo", c: "Chanceler" };
 
@@ -79,6 +128,134 @@ export const SCENARIOS: Scenario[] = [
   { id: "cristalino", name: "Cristalino", group: "Arena", desc: "Gemas luminosas e reflexos.", bg: "linear-gradient(135deg,#0f2a4a 0%,#2b7a9a 50%,#b7f0ff 100%)", accent: "#67e8f9", board: "cristal", pieces: "cristal", sky: "#0f3a58", floor: "#14506f", light: "#d5fbff", glow: "#67e8f9" },
   { id: "luxuoso", name: "Luxuoso", group: "Arena", desc: "Salão dourado de mármore negro.", bg: "radial-gradient(circle at 50% 0%,#8a6a1f55,transparent 55%), linear-gradient(180deg,#14110a,#050403)", accent: "#fbbf24", board: "marmore", pieces: "marmore", sky: "#0d0a05", floor: "#1b160c", light: "#ffe7a3", glow: "#fbbf24" },
 ];
-export const SCENARIO_MAP = Object.fromEntries(SCENARIOS.map((s) => [s.id, s]));
+export const SCENARIO_MAP = Object.fromEntries(SCENARIOS.map((s) => [s.id, s])) as Record<string, Scenario>;
 
-export const pieceSrc = (set: PieceSet, c: "w" | "b", t: string) => `/pieces/${set.dir}/${c}${t === "a" ? "B" : t === "c" ? "R" : t.toUpperCase()}.svg`;
+export interface AppColors {
+  bg: string;
+  panel: string;
+  panel2: string;
+  text: string;
+  muted: string;
+  border: string;
+  accent: string;
+}
+export type ThemeFont = "system" | "serif" | "mono";
+export interface ProductTheme {
+  id: string;
+  name: string;
+  description: string;
+  mode: "dark" | "light";
+  colors: AppColors;
+  board: BoardTheme;
+  pieceSet: string;
+  scenario: string;
+  font: ThemeFont;
+  radius: number;
+}
+
+const appTheme = (
+  id: string,
+  name: string,
+  description: string,
+  mode: ProductTheme["mode"],
+  colors: AppColors,
+  boardId: string,
+  pieceSet: string,
+  scenario: string,
+  font: ThemeFont = "system",
+  radius = 16,
+): ProductTheme => ({
+  id,
+  name,
+  description,
+  mode,
+  colors,
+  board: BOARD_MAP[boardId] ?? BOARD_MAP.classico,
+  pieceSet,
+  scenario,
+  font,
+  radius,
+});
+
+export const APP_THEMES: ProductTheme[] = [
+  appTheme("ultimate", "Ultimate Original", "A identidade original: carvão, dourado e verde clássico.", "dark", {
+    bg: "#0b0d14", panel: "#141826", panel2: "#1b2133", text: "#e8ebf5", muted: "#9aa3bd", border: "#30364a", accent: "#f5b942",
+  }, "classico", "cburnett", "minimalista"),
+  appTheme("competitive", "Verde competitivo", "Contraste de arena e verde vivo, inspirado na leitura rápida do Chess.com sem copiar marca ou ativos.", "dark", {
+    bg: "#111916", panel: "#19241e", panel2: "#222f27", text: "#edf5ef", muted: "#a0b3a7", border: "#35453a", accent: "#83b64b",
+  }, "classico", "chessnut", "minimalista", "system", 14),
+  appTheme("lichess-inspired", "Verde minimalista", "Referência à linguagem enxuta e verde do Lichess, mantendo identidade própria e sem reproduzir ativos.", "dark", {
+    bg: "#171a18", panel: "#202522", panel2: "#2a302c", text: "#eff2ee", muted: "#abb4ad", border: "#3a423c", accent: "#a3c98a",
+  }, "classico", "merida", "minimalista", "system", 12),
+  appTheme("wood-classic", "Madeira clássica", "Tons de nogueira, marfim e tipografia serifada para uma sala de jogo acolhedora.", "dark", {
+    bg: "#1a130d", panel: "#251a12", panel2: "#302219", text: "#f2e4d1", muted: "#bea98c", border: "#4a3424", accent: "#d8a866",
+  }, "madeira", "madeira", "medieval", "serif", 16),
+  appTheme("professional", "Minimalista profissional", "Interface clara e sóbria, com hierarquia limpa e superfícies planas.", "light", {
+    bg: "#f0f3f5", panel: "#ffffff", panel2: "#e8edf0", text: "#202b33", muted: "#63727c", border: "#d2dce1", accent: "#25637a",
+  }, "marmore", "minimal", "minimalista", "system", 12),
+  appTheme("premium", "Obsidiana premium", "Azul-escuro, dourado controlado e acabamento refinado para sessões longas.", "dark", {
+    bg: "#0c1019", panel: "#141b28", panel2: "#1c2636", text: "#edf0f8", muted: "#a2abc0", border: "#303b50", accent: "#d9b76e",
+  }, "marmore", "metal", "luxuoso", "serif", 18),
+];
+export const APP_THEME_MAP = Object.fromEntries(APP_THEMES.map((theme) => [theme.id, theme])) as Record<string, ProductTheme>;
+export const DARK_APP_COLORS: AppColors = APP_THEMES[0].colors;
+export const LIGHT_APP_COLORS: AppColors = APP_THEMES.find((theme) => theme.mode === "light")!.colors;
+export const resolveAppTheme = (id: string, customThemes: ProductTheme[] = []) => customThemes.find((theme) => theme.id === id) ?? APP_THEME_MAP[id] ?? APP_THEMES[0];
+export function resolveBoardTheme(id: string, customThemes: ProductTheme[] = []): BoardTheme {
+  return customThemes.find((theme) => theme.board.id === id)?.board ?? BOARD_MAP[id] ?? BOARD_MAP.classico;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const PIECE_ASSET_KEY_SET = new Set<string>(PIECE_ASSET_KEYS);
+const SVG_DATA_PREFIX = "data:image/svg+xml;base64,";
+function isCustomSvgMap(value: unknown): value is Partial<Record<PieceAssetKey, string>> {
+  if (!isRecord(value)) return false;
+  let total = 0;
+  const entries = Object.entries(value);
+  return entries.length > 0 && entries.length <= PIECE_ASSET_KEYS.length && entries.every(([key, src]) => {
+    if (!PIECE_ASSET_KEY_SET.has(key) || typeof src !== "string" || !src.startsWith(SVG_DATA_PREFIX) || src.length > 17_000) return false;
+    const encoded = src.slice(SVG_DATA_PREFIX.length);
+    if (!encoded || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) return false;
+    total += src.length;
+    return total <= 120_000;
+  });
+}
+export const isHexColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+export function contrastText(hex: string): "#111318" | "#ffffff" {
+  const color = isHexColor(hex) ? hex : "#f5b942";
+  const channels = [1, 3, 5].map((offset) => parseInt(color.slice(offset, offset + 2), 16) / 255).map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  const luminance = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  return luminance > 0.179 ? "#111318" : "#ffffff";
+}
+export function isProductTheme(value: unknown): value is ProductTheme {
+  if (!isRecord(value) || !isRecord(value.colors) || !isRecord(value.board)) return false;
+  const colors = value.colors;
+  const board = value.board;
+  return typeof value.id === "string" && /^[a-z0-9_-]{1,80}$/i.test(value.id)
+    && typeof value.name === "string" && value.name.trim().length > 0 && value.name.length <= 36
+    && typeof value.description === "string" && value.description.length <= 120
+    && (value.mode === "dark" || value.mode === "light")
+    && ["bg", "panel", "panel2", "text", "muted", "border", "accent"].every((key) => isHexColor(colors[key]))
+    && typeof board.id === "string" && /^[a-z0-9_-]{1,100}$/i.test(board.id)
+    && typeof board.name === "string" && board.name.length <= 60
+    && ["light", "dark", "frame", "coord"].every((key) => isHexColor(board[key]))
+    && typeof value.pieceSet === "string" && value.pieceSet.length <= 100
+    && typeof value.scenario === "string" && value.scenario.length <= 80
+    && (value.font === "system" || value.font === "serif" || value.font === "mono")
+    && typeof value.radius === "number" && Number.isFinite(value.radius) && value.radius >= 8 && value.radius <= 24;
+}
+export function isCustomPieceSet(value: unknown): value is CustomPieceSet {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" && /^custom-piece-[a-z0-9_-]{1,80}$/i.test(value.id)
+    && typeof value.name === "string" && value.name.trim().length > 0 && value.name.length <= 32
+    && typeof value.baseSetId === "string" && !!PIECE_SET_MAP[value.baseSetId]
+    && PIECE_FINISHES.some((finish) => finish.id === value.whiteFinish)
+    && PIECE_FINISHES.some((finish) => finish.id === value.blackFinish)
+    && (value.customSvg === undefined || isCustomSvgMap(value.customSvg))
+    && ["wood", "marble", "crystal", "metal", "ghost", "fire", "robot", "plain", "gold"].includes(String(value.material));
+}
+
+export const pieceSrc = (set: PieceSet, c: "w" | "b", t: string): string => {
+  const key = `${c}${t === "a" ? "B" : t === "c" ? "R" : t.toUpperCase()}` as PieceAssetKey;
+  return set.customSvg?.[key] ?? (set.dir ? `/pieces/${set.dir}/${key}.svg` : "");
+};

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import GamePanel from "@/components/GamePanel";
 import { ClassicGame } from "@/lib/game";
 import { OPENINGS, splitMoves, type Opening } from "@/lib/openings";
@@ -16,18 +16,16 @@ function LineViewer({ moves }: { moves: string }) {
 
 function Trainer({ moves, side }: { moves: string; side: "w" | "b" }) {
   const line = useMemo(() => splitMoves(moves), [moves]);
-  const [game, setGame] = useState(() => new ClassicGame());
-  const [v, setV] = useState(0);
+  const [game, setGame] = useState(() => {
+    const current = new ClassicGame();
+    if (side === "b" && line[0]) current.c.move(line[0]);
+    return current;
+  });
+  const [v, setV] = useState(() => side === "b" && !!line[0] ? 1 : 0);
   const [msg, setMsg] = useState("");
   const [errs, setErrs] = useState(0);
   const [done, setDone] = useState(false);
   const idx = game.history().length;
-  useEffect(() => {
-    if (side === "b" && game.history().length === 0) {
-      game.c.move(line[0]);
-      setV((x) => x + 1);
-    }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const reset = () => { const g = new ClassicGame(); setGame(g); setV(0); setMsg(""); setErrs(0); setDone(false); if (side === "b") { g.c.move(line[0]); setV((x) => x + 1); } };
   const afterUser = (g: ClassicGame) => {
     const n = g.history().length;
@@ -106,7 +104,7 @@ export default function Openings() {
                   Lado: <button className={`chip ${side === "w" ? "chip-on" : ""}`} onClick={() => setSide("w")}>Brancas</button><button className={`chip ${side === "b" ? "chip-on" : ""}`} onClick={() => setSide("b")}>Pretas</button></>}
                 {rep && <><span className="chip chip-on">Treinando repertório</span><button className="btn" onClick={() => setRep(null)}>Sair</button></>}
               </div>
-              <Trainer moves={rep ? rep.moves : line.moves} side={rep ? rep.side : side} />
+              <Trainer key={`${rep ? rep.moves : line.moves}:${rep ? rep.side : side}`} moves={rep ? rep.moves : line.moves} side={rep ? rep.side : side} />
             </div>
           )}
         </div>

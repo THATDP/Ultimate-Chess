@@ -7,7 +7,7 @@ import { BASE_ENGINES, classify, fmtScore, getEngine, lineCp, moveAccuracy, pvTo
 import { readLocal, useCustomEngines, useSettings, writeLocal } from "@/lib/store";
 
 interface Ev { cp: number; best?: string; pv?: string[]; depth: number }
-const SAMPLE = `[Event "Exemplo"]\n[White "A"]\n[Black "B"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 6. Nxf7 Kxf7 7. Qf3+ Ke6 8. Nc3 Ncb4 9. a3 Nxc3 10. dxc3 Nc6 11. Qe4 Qf6 12. Bf7+ Kd6 *`;
+const SAMPLE = `[Event "Exemplo"]\n[White "A"]\n[Black "B"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 6. Nxf7 Kxf7 7. Qf3+ Ke8 8. Nc3 Ncb4 9. a3 Nxc3 10. dxc3 Nc6 11. Qe4 Qf6 12. Bf7+ Qxf7 *`;
 const COLORS: Record<string, string> = { melhor: "#22c55e", bom: "#84cc16", "imprecisão": "#eab308", erro: "#f97316", blunder: "#ef4444" };
 
 export default function Analysis() {
@@ -37,8 +37,11 @@ export default function Analysis() {
     }
   };
   useEffect(() => {
-    const imp = readLocal<string>("uc.import", "");
-    if (imp) { setText(imp); load(imp); writeLocal("uc.import", ""); } else load(SAMPLE);
+    const timer = window.setTimeout(() => {
+      const imp = readLocal<string>("uc.import", "");
+      if (imp) { setText(imp); load(imp); writeLocal("uc.import", ""); } else load(SAMPLE);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const fens = useMemo(() => (game ? [game.startFen(), ...game.history().map((h) => h.fen)] : []), [game]);
