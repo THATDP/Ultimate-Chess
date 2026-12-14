@@ -29,7 +29,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const me = await currentPlayer();
-  if (!me) return json({ error: "Entre ou jogue como convidado primeiro." }, 401);
+  if (!me) return json({ error: "Entre com uma conta para jogar online." }, 401);
   let b: { variant?: string; minutes?: number; inc?: number; color?: string; isPublic?: boolean; rated?: boolean; inviteeId?: number };
   try {
     b = await req.json();

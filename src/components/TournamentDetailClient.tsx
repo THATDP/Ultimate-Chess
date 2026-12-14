@@ -2,7 +2,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { api, usePoll } from "@/lib/api";
-import { IS_GITHUB_PAGES, multiplayerRoomHref } from "@/lib/deployment";
+import { ONLINE_ENABLED, multiplayerRoomHref } from "@/lib/deployment";
 
 interface D {
   tournament: { id: number; name: string; format: string; title: string; status: string; round: number; maxRounds: number; creatorId: number; winner: string | null; timeBase: number; inc: number };
@@ -17,12 +17,12 @@ export default function TournamentDetailClient({ initialId }: { initialId: strin
     const requestedId = new URLSearchParams(window.location.search).get("id");
     return requestedId && /^\d+$/.test(requestedId) ? requestedId : initialId;
   });
-  const { data, reload } = usePoll<D>(IS_GITHUB_PAGES ? null : `/api/tournaments/${id}`, 3000);
+  const { data, reload } = usePoll<D>(!ONLINE_ENABLED ? null : `/api/tournaments/${id}`, 3000);
   const [err, setErr] = useState("");
-  if (IS_GITHUB_PAGES) return (
+  if (!ONLINE_ENABLED) return (
     <div className="panel mx-auto max-w-2xl p-6 text-center">
       <h1 className="h1 mb-2">Torneios online</h1>
-      <p className="muted mb-4">Torneios, classificação e partidas sincronizadas precisam de um servidor Node.js com PostgreSQL. Eles não podem ser executados pelo GitHub Pages.</p>
+      <p className="muted mb-4">Torneios, classificação e partidas sincronizadas dependem da configuração do backend Supabase.</p>
       <div className="flex flex-wrap justify-center gap-2"><Link className="btn btn-primary" href="/play">Jogar contra a IA</Link><Link className="btn" href="/tournaments">Voltar aos torneios</Link></div>
     </div>
   );

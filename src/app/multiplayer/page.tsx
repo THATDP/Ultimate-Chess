@@ -6,7 +6,7 @@ import AuthBox from "@/components/AuthBox";
 import { api, useMe, usePoll } from "@/lib/api";
 import { VARIANTS } from "@/lib/variants";
 import { TIME_PRESETS } from "@/components/PlayClient";
-import { IS_GITHUB_PAGES, multiplayerRoomHref } from "@/lib/deployment";
+import { ONLINE_ENABLED, multiplayerRoomHref } from "@/lib/deployment";
 
 interface GB { code: string; title: string; status: string; result: string; moves: number; timeBase: number; inc: number; rated: boolean; white: { name: string; elo: number } | null; black: { name: string; elo: number } | null; creatorId: number; tournamentId: number | null }
 const tc = (g: GB) => (g.timeBase ? `${g.timeBase / 60000}+${g.inc / 1000}` : "∞");
@@ -35,8 +35,8 @@ function List({ title, games, action }: { title: string; games: GB[]; action: st
 export default function Multiplayer() {
   const { me, loading, refresh } = useMe();
   const router = useRouter();
-  const { data } = usePoll<{ open: GB[]; live: GB[]; finished: GB[] }>(IS_GITHUB_PAGES ? null : "/api/games?view=public", 3000);
-  const { data: mine } = usePoll<{ games: GB[] }>(!IS_GITHUB_PAGES && me ? "/api/games?view=mine" : null, 4000);
+  const { data } = usePoll<{ open: GB[]; live: GB[]; finished: GB[] }>(!ONLINE_ENABLED ? null : "/api/games?view=public", 3000);
+  const { data: mine } = usePoll<{ games: GB[] }>(ONLINE_ENABLED && me ? "/api/games?view=mine" : null, 4000);
   const [variant, setVariant] = useState("standard");
   const [preset, setPreset] = useState("blitz5");
   const [color, setColor] = useState("r");
@@ -50,10 +50,10 @@ export default function Multiplayer() {
     if (r.error) setErr(r.error);
     else router.push(multiplayerRoomHref(r.code));
   };
-  if (IS_GITHUB_PAGES) return (
+  if (!ONLINE_ENABLED) return (
     <div className="panel mx-auto max-w-2xl p-6 text-center">
       <h1 className="h1 mb-2">Multiplayer online</h1>
-      <p className="muted mb-4">Salas sincronizadas, contas e relógios compartilhados precisam de um servidor Node.js com PostgreSQL. Nesta publicação estática, use o modo local no mesmo dispositivo ou jogue contra a IA.</p>
+      <p className="muted mb-4">Salas sincronizadas, contas e relógios compartilhados precisam da configuração do backend Supabase. As partidas locais no mesmo dispositivo e contra a IA continuam disponíveis.</p>
       <div className="flex flex-wrap justify-center gap-2"><Link className="btn btn-primary" href="/play">Jogar contra a IA</Link><Link className="btn" href="/variants">Explorar variantes</Link></div>
     </div>
   );
@@ -88,7 +88,7 @@ export default function Multiplayer() {
             </div>
             <div className="panel p-4">
               <h3 className="mb-2 font-bold">Entrar com código</h3>
-              <div className="flex gap-2"><input className="input uppercase" placeholder="ABC123" value={code} maxLength={6} onChange={(e) => setCode(e.target.value.toUpperCase())} /><button className="btn btn-primary" onClick={() => code && router.push(multiplayerRoomHref(code))}>Ir</button></div>
+              <div className="flex gap-2"><input className="input uppercase" placeholder="Código da sala" value={code} maxLength={32} autoCapitalize="characters" onChange={(e) => setCode(e.target.value.toUpperCase())} /><button className="btn btn-primary" onClick={() => code && router.push(multiplayerRoomHref(code))}>Ir</button></div>
             </div>
           </div>
           <div className="grid gap-4 xl:grid-cols-2">

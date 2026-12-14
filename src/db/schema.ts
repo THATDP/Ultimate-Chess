@@ -1,10 +1,9 @@
-import { pgTable, serial, text, integer, bigint, boolean, jsonb, real, uniqueIndex, primaryKey } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, integer, bigint, boolean, jsonb, real, uuid, uniqueIndex, primaryKey } from "drizzle-orm/pg-core";
 
 export const players = pgTable("players", {
   id: serial("id").primaryKey(),
+  authUserId: uuid("auth_user_id").notNull().unique(),
   name: text("name").notNull().unique(),
-  passHash: text("pass_hash"),
-  salt: text("salt"),
   guest: boolean("guest").notNull().default(false),
   elo: integer("elo").notNull().default(1200),
   wins: integer("wins").notNull().default(0),
@@ -12,12 +11,6 @@ export const players = pgTable("players", {
   draws: integer("draws").notNull().default(0),
   xp: integer("xp").notNull().default(0),
   lastSeen: bigint("last_seen", { mode: "number" }).notNull().default(0),
-  createdAt: bigint("created_at", { mode: "number" }).notNull(),
-});
-
-export const sessions = pgTable("sessions", {
-  token: text("token").primaryKey(),
-  playerId: integer("player_id").notNull(),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
 });
 

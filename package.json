@@ -5,11 +5,16 @@
     "dev": "next dev",
     "build": "next build",
     "build:pages": "node scripts/build-pages.mjs",
+    "build:supabase-function": "node scripts/build-supabase-function.mjs",
+    "test:auth": "tsx scripts/test-auth-input.ts",
+    "test:security": "tsx scripts/test-game-access.ts",
+    "test:e2e:auth": "node scripts/test-auth-e2e.mjs",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "@types/three": "^0.187.0",
     "chess.js": "^1.4.0",
     "dotenv": "17.3.1",
@@ -27,12 +32,13 @@
     "@types/pg": "8.18.0",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
-    "drizzle-kit": "0.31.10",
+    "drizzle-kit": "^0.31.11",
+    "esbuild": "^0.25.12",
     "eslint": "9.39.4",
     "eslint-config-next": "16.4.6",
     "postcss": "8.5.23",
     "tailwindcss": "4.1.17",
-    "typescript": "5.9.3",
-    "tsx": "^4.20.6"
+    "tsx": "^4.20.6",
+    "typescript": "5.9.3"
   }
 }
