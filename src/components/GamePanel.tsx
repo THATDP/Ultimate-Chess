@@ -6,7 +6,7 @@ import type { CamView } from "./Board3D";
 import { makeGame } from "@/lib/game";
 import type { GameLike } from "@/lib/vengine";
 import { useSettings } from "@/lib/store";
-import { PIECE_SET_MAP, SCENARIO_MAP, PIECE_NAMES } from "@/lib/themes";
+import { resolvePieceSet, SCENARIO_MAP, PIECE_NAMES } from "@/lib/themes";
 import { playSound } from "@/lib/sound";
 
 const Board3D = dynamic(() => import("./Board3D"), { ssr: false, loading: () => <div className="grid h-72 place-items-center text-sm opacity-70">Carregando cena 3D…</div> });
@@ -27,17 +27,44 @@ export interface PanelProps {
   disabledReason?: string;
 }
 
+function Pocket({ pockets, c, enabled, drop, onToggle, set }: {
+  pockets: ReturnType<GameLike["pockets"]>;
+  c: "w" | "b";
+  enabled: boolean;
+  drop: string | null;
+  onToggle: (piece: string) => void;
+  set: ReturnType<typeof resolvePieceSet>;
+}) {
+  if (!pockets) return null;
+  const pieces = Object.entries(pockets[c]).filter(([, count]) => count > 0);
+  return (
+    <div className="flex min-h-9 flex-wrap items-center gap-1">
+      {pieces.map(([piece, count]) => (
+        <button key={piece} disabled={!enabled} onClick={() => onToggle(piece)} className={`relative h-9 w-9 rounded-md border border-white/10 bg-white/5 p-0.5 ${drop === piece ? "ring-2 ring-[var(--accent)]" : ""}`} title={`Soltar ${PIECE_NAMES[piece]}`}>
+          <PieceImg t={piece} c={c} set={set} size="22px" />
+          <span className="absolute -right-1 -top-1 rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-[var(--accent-contrast)]">{count}</span>
+        </button>
+      ))}
+      {!pieces.length && <span className="text-xs opacity-50">bolso vazio</span>}
+    </div>
+  );
+}
+
 export default function GamePanel(p: PanelProps) {
   const { game, version } = p;
   const [s, setS] = useSettings();
-  const [sel, setSel] = useState<string | null>(null);
-  const [drop, setDrop] = useState<string | null>(null);
   const [promo, setPromo] = useState<{ from: string; to: string; opts: string[] } | null>(null);
   const [review, setReview] = useState<number | null>(null);
   const [view, setView] = useState<CamView>("auto");
   const [flip, setFlip] = useState(false);
   const orientation = flip ? (p.orientation === "w" ? "b" : "w") : p.orientation;
   const hist = useMemo(() => game.history(), [game, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [selection, setSelection] = useState<{ history: typeof hist; square: string | null }>(() => ({ history: hist, square: null }));
+  const [dropSelection, setDropSelection] = useState<{ history: typeof hist; piece: string | null }>(() => ({ history: hist, piece: null }));
+  const sel = selection.history === hist ? selection.square : null;
+  const setSel = useCallback((square: string | null) => setSelection({ history: hist, square }), [hist]);
+  const drop = dropSelection.history === hist ? dropSelection.piece : null;
+  const setDrop = useCallback((piece: string | null) => setDropSelection({ history: hist, piece }), [hist]);
   const live = review === null || review >= hist.length;
   const setRev = useCallback((n: number | null) => { setReview(n); p.onReview?.(n); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = useMemo(() => {
@@ -74,10 +101,6 @@ export default function GamePanel(p: PanelProps) {
       playSound(st.over ? "end" : /[+#]/.test(last.san) ? "check" : last.capture ? "capture" : "move", s.volume);
     }
     prevLen.current = hist.length;
-    if (review !== null && hist.length <= review) setReview(null);
-    setSel(null);
-    setDrop(null);
-    setPromo(null);
   }, [hist.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const submit = (m: { from?: string; to: string; promo?: string; drop?: string }) => {
@@ -124,9 +147,9 @@ export default function GamePanel(p: PanelProps) {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [s.shortcuts, live, review, hist.length, setRev]);
+  }, [s.shortcuts, live, review, hist.length, setRev, setSel, setDrop]);
 
-  const set = PIECE_SET_MAP[s.pieceSet] || PIECE_SET_MAP.cburnett;
+  const set = resolvePieceSet(s.pieceSet, s.customPieceSets);
   const scen = SCENARIO_MAP[s.scenario] || SCENARIO_MAP.minimalista;
   const pockets = shown.pockets();
   const checks = game.checks?.();
@@ -150,24 +173,11 @@ export default function GamePanel(p: PanelProps) {
   });
   const cur = live ? hist.length : review!;
 
-  const Pocket = ({ c }: { c: "w" | "b" }) =>
-    pockets ? (
-      <div className="flex min-h-9 flex-wrap items-center gap-1">
-        {Object.entries(pockets[c]).filter(([, n]) => n > 0).map(([t, n]) => (
-          <button key={t} disabled={!(p.canMove && live && turn === c)} onClick={() => setDrop(drop === t ? null : t)} className={`relative h-9 w-9 rounded-md border border-white/10 bg-white/5 p-0.5 ${drop === t && turn === c ? "ring-2 ring-[var(--accent)]" : ""}`} title={`Soltar ${PIECE_NAMES[t]}`}>
-            <PieceImg t={t} c={c} set={set} size="22px" />
-            <span className="absolute -right-1 -top-1 rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-black">{n}</span>
-          </button>
-        ))}
-        {!Object.values(pockets[c]).some((n) => n > 0) && <span className="text-xs opacity-50">bolso vazio</span>}
-      </div>
-    ) : null;
-
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)]">
       <div className="min-w-0">
         {p.top}
-        {pockets && <Pocket c={orientation === "w" ? "b" : "w"} />}
+        {pockets && <Pocket pockets={pockets} c={orientation === "w" ? "b" : "w"} enabled={p.canMove && live && turn === (orientation === "w" ? "b" : "w")} drop={drop} onToggle={(piece) => setDrop(drop === piece ? null : piece)} set={set} />}
         <div className="rounded-2xl p-2 sm:p-3" style={{ background: scen.bg }}>
           <div className="mx-auto" style={{ maxWidth: s.mode3d ? 920 : `min(100%, ${Math.round(74 * Math.min(1.4, game.width / game.height))}vh)` }}>
             {s.mode3d ? (
@@ -177,7 +187,7 @@ export default function GamePanel(p: PanelProps) {
             )}
           </div>
         </div>
-        {pockets && <Pocket c={orientation === "w" ? "w" : "b"} />}
+        {pockets && <Pocket pockets={pockets} c={orientation === "w" ? "w" : "b"} enabled={p.canMove && live && turn === orientation} drop={drop} onToggle={(piece) => setDrop(drop === piece ? null : piece)} set={set} />}
         {p.bottom}
         {promo && (
           <div className="fixed inset-0 z-50 grid place-items-center bg-black/60" onClick={() => setPromo(null)}>

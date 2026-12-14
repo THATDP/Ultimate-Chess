@@ -1,6 +1,7 @@
 "use client";
 import { use, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import AuthBox from "@/components/AuthBox";
 import GamePanel from "@/components/GamePanel";
 import { Clock } from "@/components/PlayClient";
@@ -17,17 +18,19 @@ interface View {
 
 export default function Room({ params }: { params: Promise<{ code: string }> }) {
   const { code } = use(params);
+  const router = useRouter();
   const { me, loading, refresh } = useMe();
   const [view, setView] = useState<View | null>(null);
   const [err, setErr] = useState("");
-  const [at, setAt] = useState(Date.now());
-  const [, force] = useState(0);
+  const [at, setAt] = useState(0);
+  const [now, setNow] = useState(0);
   const [chat, setChat] = useState("");
-  const vk = useRef(Math.random().toString(36).slice(2, 12));
+  const vk = useRef("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let stop = false;
+    if (!vk.current) vk.current = Math.random().toString(36).slice(2, 12);
     const load = async () => {
       if (document.hidden) return;
       const r = await api<View>(`/api/games/${code}?v=${vk.current}`);
@@ -37,7 +40,7 @@ export default function Room({ params }: { params: Promise<{ code: string }> }) 
     };
     void load();
     const t = setInterval(load, 1000);
-    const t2 = setInterval(() => force((x) => x + 1), 250);
+    const t2 = setInterval(() => setNow(Date.now()), 250);
     return () => { stop = true; clearInterval(t); clearInterval(t2); };
   }, [code, me?.id]);
 
@@ -64,7 +67,7 @@ export default function Room({ params }: { params: Promise<{ code: string }> }) 
   };
   const turn = game.turn();
   const running = view.status === "active" && view.timeBase > 0 && view.moves.length >= 2;
-  const el = running ? Date.now() - at : 0;
+  const el = running ? Math.max(0, now - at) : 0;
   const ms = { w: view.whiteMs - (running && turn === "w" ? el : 0), b: view.blackMs - (running && turn === "b" ? el : 0) };
   const orientation = view.me === "b" ? "b" : "w";
   const bottom = orientation, top = bottom === "w" ? "b" : "w";
@@ -84,7 +87,7 @@ export default function Room({ params }: { params: Promise<{ code: string }> }) 
             <p className="mb-2">Compartilhe este link com seu adversário:</p>
             <div className="flex gap-2"><input readOnly className="input" value={link} onFocus={(e) => e.target.select()} /><button className="btn" onClick={() => navigator.clipboard?.writeText(link)}>Copiar</button></div>
             <p className="muted mt-3 animate-pulse text-sm">Aguardando adversário… (a página atualiza sozinha)</p>
-            <button className="btn btn-danger mt-4" onClick={async () => { await act("cancel"); location.href = "/multiplayer"; }}>Cancelar sala</button>
+            <button className="btn btn-danger mt-4" onClick={async () => { await act("cancel"); router.push("/multiplayer"); }}>Cancelar sala</button>
           </>
         ) : (
           <><p className="mb-3">{(view.white ?? view.black)?.name} está esperando por você.</p><button className="btn btn-primary !px-8 !py-3" onClick={() => act("join")}>Entrar na partida</button></>

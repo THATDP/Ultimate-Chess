@@ -37,8 +37,11 @@ export default function Analysis() {
     }
   };
   useEffect(() => {
-    const imp = readLocal<string>("uc.import", "");
-    if (imp) { setText(imp); load(imp); writeLocal("uc.import", ""); } else load(SAMPLE);
+    const timer = window.setTimeout(() => {
+      const imp = readLocal<string>("uc.import", "");
+      if (imp) { setText(imp); load(imp); writeLocal("uc.import", ""); } else load(SAMPLE);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const fens = useMemo(() => (game ? [game.startFen(), ...game.history().map((h) => h.fen)] : []), [game]);

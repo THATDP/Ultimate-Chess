@@ -69,8 +69,10 @@ function Inner() {
   const tabs = [["tactics", "🧩 Problemas"], ["daily", "📅 Desafio diário"], ["endings", "♔ Finais"], ["calc", "🧮 Cálculo"], ["custom", "🎯 Posição específica"], ["stats", "📈 Evolução"]];
   const log = st.puzzles.log;
   const acc = log.length ? Math.round((log.filter((l) => l.ok).length / log.length) * 100) : 0;
-  let run1 = 0;
-  const pts = log.map((l) => { run1 += l.ok ? 1 : 0; return run1; });
+  const pts = log.reduce<number[]>((points, item) => [
+    ...points,
+    (points[points.length - 1] ?? 0) + (item.ok ? 1 : 0),
+  ], []);
   return (
     <div className="mx-auto max-w-6xl">
       <h1 className="h1">Treinamento</h1>

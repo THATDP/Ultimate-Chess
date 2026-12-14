@@ -42,10 +42,13 @@ export function Clock({ ms, active, label }: { ms: number | null; active: boolea
 }
 
 export default function PlayClient({ initial, lockVariant, onFinish, extraSide, autoStart, title, hideSetup }: { initial?: Partial<PlayConfig>; lockVariant?: boolean; onFinish?: (result: string, human: "w" | "b" | "both", reason: string) => void; extraSide?: ReactNode; autoStart?: boolean; title?: string; hideSetup?: boolean }) {
-  const [cfg, setCfg] = useState<PlayConfig>({ variant: "standard", mode: "ai", color: "w", personaId: "casual", level: 3, min: 5, inc: 0, ...initial });
+  const [s] = useSettings();
+  const [cfg, setCfg] = useState<PlayConfig>(() => ({
+    variant: s.defaultVariant, mode: s.defaultMode, color: s.defaultColor, personaId: s.defaultPersonaId,
+    level: s.defaultLevel, min: s.defaultMin, inc: s.defaultInc, ...(initial ?? {}),
+  }));
   const [customs] = useCustomOpponents();
   const [customEng] = useCustomEngines();
-  const [s] = useSettings();
   const engines: EngineDef[] = useMemo(() => [...BASE_ENGINES, ...customEng.map((e) => ({ id: e.id, name: e.name, kind: "uci" as const, url: e.url, desc: "Motor UCI personalizado", custom: true }))], [customEng]);
   const personas: Persona[] = useMemo(() => [...PERSONAS, ...customs], [customs]);
   const persona = personas.find((p) => p.id === cfg.personaId) || PERSONAS[1];
@@ -89,8 +92,10 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
   }, [cfg, timed, s.sounds, s.volume]);
 
   useEffect(() => {
-    if (autoStart && !game) start();
-  }, [autoStart]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!autoStart || game) return;
+    const timer = window.setTimeout(() => start(), 0);
+    return () => window.clearTimeout(timer);
+  }, [autoStart, game, start]);
 
   const status = game ? forced ? { over: true, result: forced.result, reason: forced.reason } : game.status() : null;
   const over = !!status?.over;
@@ -141,6 +146,8 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
   useEffect(() => {
     if (!game || over || cfg.mode !== "ai" || human === "both" || turn === human) return;
     const my = ++token.current;
+    // The engine request is an external async task; this effect owns its pending UI state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setThinking(true);
     (async () => {
       try {

@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { GLOSSARY, LESSONS, LEVELS } from "@/lib/lessons";
 import { bump, useStats } from "@/lib/store";
 
@@ -9,10 +9,16 @@ export default function Learn() {
   const [tab, setTab] = useState("path");
   const [q, setQ] = useState("");
   const [ans, setAns] = useState<number | null>(null);
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    const initial = window.setTimeout(() => setNow(Date.now()), 0);
+    const clock = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => { window.clearTimeout(initial); window.clearInterval(clock); };
+  }, []);
   const done = (id: string) => !!st.lessonsDone[id];
   const unlocked = (i: number) => i === 0 || done(LESSONS[i - 1].id);
   const total = LESSONS.filter((l) => done(l.id)).length;
-  const due = st.review.filter((r) => r.due <= Date.now());
+  const due = st.review.filter((r) => r.due <= now);
   const rv = due[0];
   const answer = (i: number) => {
     if (!rv || ans !== null) return;

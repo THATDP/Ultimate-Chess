@@ -34,10 +34,10 @@ Qualquer host Node com PostgreSQL (Render, Railway, Fly.io, VPS, Docker). Defina
 | **Multiplayer** | Salas com código/link, públicas/privadas, convites a amigos, relógio no servidor, validação de lances no servidor, oferta de empate, abandono, chat, espectadores, ELO, replays. |
 | **Torneios** | Eliminatório e suíço reais (partidas multiplayer), ranking de temporada. |
 | **Comunidade/Progressão** | Chat global, amigos, ranking, galeria de criações, XP/níveis, conquistas, missões diárias, campanha de 6 fases. |
-| **Personalização** | Tema claro/escuro, cor de destaque, 12 tabuleiros, 15 conjuntos de peças, 17 cenários, sons (WebAudio), animações, coordenadas, atalhos, modo compacto. |
+| **Personalização** | 6 temas completos (original, verde competitivo, verde minimalista, madeira, profissional e premium), 12 tabuleiros, 17 conjuntos de peças, 17 cenários, criador/importador/exportador de temas e coleções de peças, importação de SVG próprio por peça com limpeza de conteúdo ativo e limites de tamanho, preferências de partida padrão, sons (WebAudio), animações, coordenadas, atalhos e modo compacto. Temas, coleções e preferências ficam salvos no navegador. |
 
 ### Recursos de terceiros (licenças em `/public`)
-- **Peças SVG** de [lichess-org/lila](https://github.com/lichess-org/lila/tree/master/public/piece): cburnett, merida (GPLv2+), chessnut (Apache-2.0), fantasy/spatial/celtic (MIT), rhosgfx (CC0). Estilos como Madeira, Mármore, Cristal, Fantasmas, Elementais e Robóticos são tratamentos CSS sobre esses conjuntos.
+- **Peças SVG**: cburnett e merida (GPLv2+), chessnut (Apache-2.0), fantasy/spatial/celtic (MIT) e rhosgfx (CC0), além dos conjuntos Alpha e Papercut adicionados de [lichess-org/lila](https://github.com/lichess-org/lila/tree/master/public/piece) sob AGPL-3.0 (licença e atribuições em `public/pieces/`). Estilos como Madeira, Mármore, Cristal, Fantasmas, Elementais e Robóticos são tratamentos CSS sobre esses conjuntos. Coleções personalizadas mantêm o desenho-base e podem substituir individualmente até 12 peças com SVG próprio para a vista 2D, sanitizado localmente e limitado a 12 KB por arquivo/120 KB por coleção (512 KB de arte no conjunto de até 30 coleções); a vista 3D continua usando as geometrias procedurais e o material escolhido. Isso não altera nem remove os arquivos licenciados do catálogo.
 - **Stockfish 17.1** (`stockfish` no npm, GPLv3) copiado para `public/engines/`.
 - Modelos 3D: não foram baixados GLB/GLTF externos; as peças 3D são geométricas (fallback previsto no enunciado).
 
@@ -52,6 +52,7 @@ Qualquer host Node com PostgreSQL (Render, Railway, Fly.io, VPS, Docker). Defina
 ```bash
 npx tsx scripts/test-rules.ts     # perft, comparação com chess.js, partidas aleatórias de todas as variantes
 npx tsx scripts/test-content.ts   # lições e aberturas (legalidade + Stockfish)
+npx tsx scripts/test-appearance.ts # temas, tabuleiros, coleções e presença dos SVGs
 node scripts/gen-puzzles.mjs      # regenera os problemas táticos com o Stockfish
 ```
 

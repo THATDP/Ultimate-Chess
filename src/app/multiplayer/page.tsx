@@ -9,6 +9,7 @@ import { TIME_PRESETS } from "@/components/PlayClient";
 
 interface GB { code: string; title: string; status: string; result: string; moves: number; timeBase: number; inc: number; rated: boolean; white: { name: string; elo: number } | null; black: { name: string; elo: number } | null; creatorId: number; tournamentId: number | null }
 const tc = (g: GB) => (g.timeBase ? `${g.timeBase / 60000}+${g.inc / 1000}` : "∞");
+const DAILY_CHAOS = `random:${Math.floor(Date.now() / 86400000)}`;
 
 function List({ title, games, action }: { title: string; games: GB[]; action: string }) {
   return (
@@ -65,7 +66,7 @@ export default function Multiplayer() {
                   <select className="input" value={variant} onChange={(e) => setVariant(e.target.value)}>
                     <option value="standard">Xadrez clássico</option>
                     {VARIANTS.filter((v) => v.id !== "random").map((v) => <option key={v.id} value={v.id === "chess960" ? "chess960:518" : v.id}>{v.name}</option>)}
-                    <option value={`random:${Math.floor(Date.now() / 86400000)}`}>Caos do dia</option>
+                    <option value={DAILY_CHAOS}>Caos do dia</option>
                   </select></div>
                 <div><label className="label">Tempo</label>
                   <select className="input" value={preset} onChange={(e) => setPreset(e.target.value)}>{TIME_PRESETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></div>

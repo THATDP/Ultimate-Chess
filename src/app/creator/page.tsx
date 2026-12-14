@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { Chess } from "chess.js";
 import Board2D, { PieceImg } from "@/components/Board2D";
 import { ClassicGame, makeGame } from "@/lib/game";
-import { PIECE_NAMES, PIECE_SET_MAP } from "@/lib/themes";
+import { PIECE_NAMES, resolvePieceSet } from "@/lib/themes";
 import { VARIANTS, configFor, encodeCustom, type CustomSpec } from "@/lib/variants";
 import { boardToString, parseBoard, sqName, type Piece, type VRules } from "@/lib/vengine";
 import { api, useMe } from "@/lib/api";
@@ -33,7 +33,7 @@ export default function Creator() {
   const [json, setJson] = useState("");
   const [msg, setMsg] = useState("");
   const [fen, setFen] = useState("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
-  const set = PIECE_SET_MAP[s.pieceSet] || PIECE_SET_MAP.cburnett;
+  const set = resolvePieceSet(s.pieceSet, s.customPieceSets);
 
   const setup = useMemo(() => {
     const b: (Piece | null)[] = new Array(w * h).fill(null);
