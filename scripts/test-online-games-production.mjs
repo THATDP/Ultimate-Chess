@@ -152,6 +152,17 @@ async function room(actor, code) {
   return apiGet(`/api/games/${encodeURIComponent(code)}?v=online-e2e`, actor);
 }
 
+function movesFromRealtimeRow(row) {
+  if (Array.isArray(row?.moves)) return row.moves;
+  if (typeof row?.moves === "string") {
+    try {
+      const parsed = JSON.parse(row.moves);
+      return Array.isArray(parsed) ? parsed : null;
+    } catch { /* Report the payload shape in the timeout diagnostic below. */ }
+  }
+  return null;
+}
+
 async function newRealtimeWatcher(side, code, suffix) {
   const client = createClient(supabaseUrl, publishableKey, {
     auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
@@ -162,19 +173,21 @@ async function newRealtimeWatcher(side, code, suffix) {
     refresh_token: sessions[side].refresh_token,
   });
   if (sessionError) throw new Error(`Realtime auth setup for ${side.toUpperCase()} failed: ${sessionError.message}`);
+  await client.realtime.setAuth(sessions[side].access_token);
 
   const events = [];
   const waiters = new Set();
   const channel = client.channel(`online-games-e2e-${testPrefix}-${side}-${suffix}`)
     .on("postgres_changes", {
-      event: "UPDATE",
+      event: "*",
       schema: "public",
       table: "games",
-      filter: `code=eq.${code}`,
     }, (payload) => {
+      if (payload.new?.code !== code) return;
       events.push(payload.new);
+      const moves = movesFromRealtimeRow(payload.new);
       for (const waiter of [...waiters]) {
-        if (Array.isArray(payload.new?.moves) && payload.new.moves.length >= waiter.ply) {
+        if (moves && moves.length >= waiter.ply) {
           clearTimeout(waiter.timer);
           waiters.delete(waiter);
           waiter.resolve(payload.new);
@@ -200,13 +213,17 @@ async function newRealtimeWatcher(side, code, suffix) {
 
   return {
     waitForPly(ply, timeoutMs = 12_000) {
-      const existing = events.find((event) => Array.isArray(event?.moves) && event.moves.length >= ply);
+      const existing = events.find((event) => (movesFromRealtimeRow(event)?.length ?? 0) >= ply);
       if (existing) return Promise.resolve(existing);
       return new Promise((resolve, reject) => {
         const waiter = { ply, resolve, reject, timer: null };
         waiter.timer = setTimeout(() => {
           waiters.delete(waiter);
-          reject(new Error(`Realtime ${side.toUpperCase()} did not receive ply ${ply}`));
+          const last = events.at(-1);
+          const keys = last ? Object.keys(last).join(",") : "none";
+          const movesType = last ? typeof last.moves : "unavailable";
+          const movesCount = movesFromRealtimeRow(last)?.length ?? "unavailable";
+          reject(new Error(`Realtime ${side.toUpperCase()} did not receive ply ${ply} (matchingEvents=${events.length}, lastRowKeys=${keys}, movesType=${movesType}, movesCount=${movesCount})`));
         }, timeoutMs);
         waiters.add(waiter);
       });
