@@ -1,0 +1,95 @@
+"use client";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import AuthBox from "@/components/AuthBox";
+import { api, useMe, usePoll } from "@/lib/api";
+import { VARIANTS } from "@/lib/variants";
+import { TIME_PRESETS } from "@/components/PlayClient";
+
+interface GB { code: string; title: string; status: string; result: string; moves: number; timeBase: number; inc: number; rated: boolean; white: { name: string; elo: number } | null; black: { name: string; elo: number } | null; creatorId: number; tournamentId: number | null }
+const tc = (g: GB) => (g.timeBase ? `${g.timeBase / 60000}+${g.inc / 1000}` : "∞");
+
+function List({ title, games, action }: { title: string; games: GB[]; action: string }) {
+  return (
+    <div className="panel p-3">
+      <h3 className="mb-2 font-bold">{title}</h3>
+      {games.length === 0 && <p className="muted py-3 text-center text-sm">Nada por aqui ainda.</p>}
+      <div className="space-y-1.5">
+        {games.map((g) => (
+          <Link key={g.code} href={`/multiplayer/${g.code}`} className="flex items-center justify-between rounded-lg bg-white/5 px-3 py-2 text-sm hover:bg-white/10">
+            <span>
+              <b>{g.white?.name ?? "—"}</b> <span className="opacity-50">vs</span> <b>{g.black?.name ?? "—"}</b>
+              <span className="muted ml-2 text-xs">{g.title} · {tc(g)}{g.rated ? " · ranqueada" : ""}{g.tournamentId ? " · torneio" : ""}</span>
+            </span>
+            <span className="chip">{g.status === "finished" ? g.result : action}</span>
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function Multiplayer() {
+  const { me, loading, refresh } = useMe();
+  const router = useRouter();
+  const { data } = usePoll<{ open: GB[]; live: GB[]; finished: GB[] }>("/api/games?view=public", 3000);
+  const { data: mine } = usePoll<{ games: GB[] }>(me ? "/api/games?view=mine" : null, 4000);
+  const [variant, setVariant] = useState("standard");
+  const [preset, setPreset] = useState("blitz5");
+  const [color, setColor] = useState("r");
+  const [pub, setPub] = useState(true);
+  const [rated, setRated] = useState(false);
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState("");
+  const create = async () => {
+    const t = TIME_PRESETS.find((x) => x.id === preset)!;
+    const r = await api<{ code: string }>("/api/games", { variant, minutes: t.min, inc: t.inc, color, isPublic: pub, rated });
+    if (r.error) setErr(r.error);
+    else router.push(`/multiplayer/${r.code}`);
+  };
+  if (loading) return <p className="p-6">Carregando…</p>;
+  return (
+    <div className="mx-auto max-w-6xl">
+      <h1 className="h1">Multiplayer</h1>
+      <p className="muted mb-4">Partidas sincronizadas pelo servidor: lances validados no backend, relógio do servidor, chat, espectadores, oferta de empate e abandono. Abra o link da sala em outro navegador ou dispositivo para jogar contra outra pessoa.</p>
+      {!me ? (
+        <AuthBox onDone={refresh} />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-[360px_1fr]">
+          <div className="space-y-4">
+            <div className="panel p-4">
+              <h3 className="mb-3 font-bold">Criar sala</h3>
+              <div className="space-y-3">
+                <div><label className="label">Variante</label>
+                  <select className="input" value={variant} onChange={(e) => setVariant(e.target.value)}>
+                    <option value="standard">Xadrez clássico</option>
+                    {VARIANTS.filter((v) => v.id !== "random").map((v) => <option key={v.id} value={v.id === "chess960" ? "chess960:518" : v.id}>{v.name}</option>)}
+                    <option value={`random:${Math.floor(Date.now() / 86400000)}`}>Caos do dia</option>
+                  </select></div>
+                <div><label className="label">Tempo</label>
+                  <select className="input" value={preset} onChange={(e) => setPreset(e.target.value)}>{TIME_PRESETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></div>
+                <div><label className="label">Minha cor</label>
+                  <div className="flex gap-1.5">{[["w", "Brancas"], ["r", "Sorteio"], ["b", "Pretas"]].map(([c, l]) => <button key={c} className={`btn flex-1 ${color === c ? "btn-primary" : ""}`} onClick={() => setColor(c)}>{l}</button>)}</div></div>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={pub} onChange={(e) => setPub(e.target.checked)} /> Sala pública (aparece na lista)</label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={rated} onChange={(e) => setRated(e.target.checked)} disabled={me.guest} /> Ranqueada (ELO){me.guest && " — indisponível para convidados"}</label>
+                {err && <p className="text-sm text-red-400">{err}</p>}
+                <button className="btn btn-primary w-full" onClick={create}>Criar e convidar</button>
+              </div>
+            </div>
+            <div className="panel p-4">
+              <h3 className="mb-2 font-bold">Entrar com código</h3>
+              <div className="flex gap-2"><input className="input uppercase" placeholder="ABC123" value={code} maxLength={6} onChange={(e) => setCode(e.target.value.toUpperCase())} /><button className="btn btn-primary" onClick={() => code && router.push(`/multiplayer/${code}`)}>Ir</button></div>
+            </div>
+          </div>
+          <div className="grid gap-4 xl:grid-cols-2">
+            <List title="🟢 Salas abertas" games={data?.open ?? []} action="Entrar" />
+            <List title="⚔️ Ao vivo (assista!)" games={data?.live ?? []} action="Assistir" />
+            <List title="🎮 Minhas partidas" games={mine?.games ?? []} action="Abrir" />
+            <List title="📼 Últimas finalizadas (replay)" games={data?.finished ?? []} action="Replay" />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

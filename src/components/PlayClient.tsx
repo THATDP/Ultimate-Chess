@@ -1,0 +1,357 @@
+"use client";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import GamePanel from "./GamePanel";
+import { makeGame } from "@/lib/game";
+import type { GameLike, VGame } from "@/lib/vengine";
+import { variantTitle } from "@/lib/variants";
+import { BASE_ENGINES, PERSONAS, chooseMove, variantMove, getEngine, lineCp, fmtScore, uciToSan, type MoveChoice, type EngineDef, type Persona } from "@/lib/engines";
+import { recordGame, useCustomEngines, useCustomOpponents, useSettings } from "@/lib/store";
+import { playSound } from "@/lib/sound";
+
+export interface PlayConfig {
+  variant: string;
+  mode: "local" | "ai";
+  color: "w" | "b" | "r";
+  personaId: string;
+  level: number;
+  min: number;
+  inc: number;
+  startFen?: string;
+}
+export const TIME_PRESETS = [
+  { id: "inf", label: "Sem relógio", min: 0, inc: 0 },
+  { id: "bullet", label: "Bullet 1+0", min: 1, inc: 0 },
+  { id: "blitz3", label: "Blitz 3+2", min: 3, inc: 2 },
+  { id: "blitz5", label: "Blitz 5+0", min: 5, inc: 0 },
+  { id: "rapid", label: "Rápida 10+0", min: 10, inc: 0 },
+  { id: "rapid15", label: "Rápida 15+10", min: 15, inc: 10 },
+  { id: "classic", label: "Clássica 30+0", min: 30, inc: 0 },
+];
+const fmt = (ms: number) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+export function Clock({ ms, active, label }: { ms: number | null; active: boolean; label: ReactNode }) {
+  return (
+    <div className={`my-1 flex items-center justify-between rounded-xl border px-3 py-1.5 ${active ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-[var(--border)] bg-white/5"}`}>
+      <span className="text-sm font-semibold">{label}</span>
+      {ms !== null && <span className={`font-mono text-xl ${ms < 15000 ? "text-red-400" : ""}`}>{fmt(ms)}</span>}
+    </div>
+  );
+}
+
+export default function PlayClient({ initial, lockVariant, onFinish, extraSide, autoStart, title, hideSetup }: { initial?: Partial<PlayConfig>; lockVariant?: boolean; onFinish?: (result: string, human: "w" | "b" | "both", reason: string) => void; extraSide?: ReactNode; autoStart?: boolean; title?: string; hideSetup?: boolean }) {
+  const [cfg, setCfg] = useState<PlayConfig>({ variant: "standard", mode: "ai", color: "w", personaId: "casual", level: 3, min: 5, inc: 0, ...initial });
+  const [customs] = useCustomOpponents();
+  const [customEng] = useCustomEngines();
+  const [s] = useSettings();
+  const engines: EngineDef[] = useMemo(() => [...BASE_ENGINES, ...customEng.map((e) => ({ id: e.id, name: e.name, kind: "uci" as const, url: e.url, desc: "Motor UCI personalizado", custom: true }))], [customEng]);
+  const personas: Persona[] = useMemo(() => [...PERSONAS, ...customs], [customs]);
+  const persona = personas.find((p) => p.id === cfg.personaId) || PERSONAS[1];
+  const [game, setGame] = useState<GameLike | null>(null);
+  const [version, setVersion] = useState(0);
+  const [human, setHuman] = useState<"w" | "b" | "both">("w");
+  const [thinking, setThinking] = useState(false);
+  const [info, setInfo] = useState("");
+  const [err, setErr] = useState("");
+  const [forced, setForced] = useState<{ result: string; reason: string } | null>(null);
+  const [disp, setDisp] = useState({ w: 0, b: 0 });
+  const [flip, setFlip] = useState(false);
+  const [hint, setHint] = useState<[string, string] | null>(null);
+  const [msg, setMsg] = useState("");
+  const clock = useRef({ w: 0, b: 0, last: 0, on: false });
+  const token = useRef(0);
+  const saved = useRef(false);
+  const timed = cfg.min > 0;
+
+  const start = useCallback(() => {
+    try {
+      const g = makeGame(cfg.variant, cfg.startFen);
+      const h: "w" | "b" | "both" = cfg.mode === "local" ? "both" : cfg.color === "r" ? (Math.random() < 0.5 ? "w" : "b") : cfg.color;
+      token.current++;
+      saved.current = false;
+      setGame(g);
+      setHuman(h);
+      setVersion((v) => v + 1);
+      setForced(null);
+      setInfo("");
+      setErr("");
+      setHint(null);
+      setMsg("");
+      setFlip(false);
+      clock.current = { w: cfg.min * 60000, b: cfg.min * 60000, last: Date.now(), on: timed };
+      setDisp({ w: cfg.min * 60000, b: cfg.min * 60000 });
+      if (s.sounds) playSound("start", s.volume);
+    } catch (e) {
+      setErr("Não foi possível iniciar: " + (e as Error).message);
+    }
+  }, [cfg, timed, s.sounds, s.volume]);
+
+  useEffect(() => {
+    if (autoStart && !game) start();
+  }, [autoStart]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const status = game ? forced ? { over: true, result: forced.result, reason: forced.reason } : game.status() : null;
+  const over = !!status?.over;
+  const turn = game?.turn() ?? "w";
+
+  // relógio
+  useEffect(() => {
+    if (!game || !timed) return;
+    const t = setInterval(() => {
+      const c = clock.current;
+      if (!c.on || over) return;
+      const el = Date.now() - c.last;
+      const t0 = game.turn();
+      const rem = (t0 === "w" ? c.w : c.b) - el;
+      setDisp({ w: t0 === "w" ? rem : c.w, b: t0 === "b" ? rem : c.b });
+      if (rem <= 0) {
+        c.on = false;
+        setForced({ result: t0 === "w" ? "0-1" : "1-0", reason: "Tempo esgotado" });
+      }
+    }, 100);
+    return () => clearInterval(t);
+  }, [game, timed, over, version]);
+
+  const applyClock = (mover: "w" | "b") => {
+    const c = clock.current;
+    if (!c.on) return;
+    const now = Date.now();
+    c[mover] = c[mover] - (now - c.last) + cfg.inc * 1000;
+    c.last = now;
+    setDisp({ w: c.w, b: c.b });
+  };
+
+  const doMove = useCallback(
+    (m: { from?: string; to: string; promo?: string; drop?: string }) => {
+      if (!game) return false;
+      const mover = game.turn();
+      const r = game.play(m);
+      if (!r) return false;
+      applyClock(mover);
+      setHint(null);
+      setVersion((v) => v + 1);
+      return true;
+    },
+    [game, cfg.inc], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  // IA joga
+  useEffect(() => {
+    if (!game || over || cfg.mode !== "ai" || human === "both" || turn === human) return;
+    const my = ++token.current;
+    setThinking(true);
+    (async () => {
+      try {
+        let mv: { from?: string; to: string; promo?: string; drop?: string } | null = null;
+        if (game.variantId === "standard") {
+          const hist = game.history().map((h) => h.san);
+          const ch: MoveChoice | null = await chooseMove(game.fen(), persona, hist, engines, "play");
+          if (ch) {
+            mv = { from: ch.uci.slice(0, 2), to: ch.uci.slice(2, 4), promo: ch.uci[4] };
+            setInfo(`${persona.avatar} ${ch.source === "livro" ? "Livro de aberturas" : ch.info || ""}`);
+          }
+        } else {
+          const r = await variantMove(game as VGame, cfg.level);
+          if (r.move) {
+            mv = r.move;
+            setInfo(`Minimax Ultimate · prof. ${r.depth} · ${(r.score / 100).toFixed(2)}`);
+          }
+        }
+        if (my !== token.current) return;
+        if (mv) {
+          const ok = doMove(mv);
+          if (!ok) setErr("O motor retornou um lance inválido.");
+        }
+      } catch (e) {
+        if (my === token.current) setErr("Erro no motor: " + (e as Error).message);
+      } finally {
+        if (my === token.current) setThinking(false);
+      }
+    })();
+  }, [version, game, over, cfg.mode, human, turn]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // fim de partida
+  useEffect(() => {
+    if (!game || !status?.over || saved.current) return;
+    saved.current = true;
+    clock.current.on = false;
+    const wName = human === "w" ? "Você" : cfg.mode === "ai" ? persona.name : "Brancas";
+    const bName = human === "b" ? "Você" : cfg.mode === "ai" ? persona.name : "Pretas";
+    let pgn = "";
+    try {
+      pgn = game.pgn({ White: wName, Black: bName, Result: status.result });
+    } catch {
+      /* ignore */
+    }
+    recordGame(cfg.variant, status.result, human, pgn, wName, bName, status.reason, cfg.mode === "ai" ? persona.id : undefined);
+    if (s.sounds) playSound("end", s.volume);
+    onFinish?.(status.result, human, status.reason);
+  }, [status?.over]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const undo = () => {
+    if (!game) return;
+    token.current++;
+    setThinking(false);
+    game.undo();
+    if (cfg.mode === "ai" && human !== "both" && game.turn() !== human) game.undo();
+    setForced(null);
+    saved.current = false;
+    setVersion((v) => v + 1);
+  };
+  const resign = () => {
+    if (!game || over) return;
+    const loser = human === "both" ? turn : human;
+    setForced({ result: loser === "w" ? "0-1" : "1-0", reason: "Abandono" });
+  };
+  const offerDraw = async () => {
+    if (!game || over) return;
+    if (cfg.mode === "local") {
+      if (window.confirm("Oferta de empate: o outro jogador aceita?")) setForced({ result: "1/2-1/2", reason: "Empate por acordo" });
+      else setMsg("Empate recusado.");
+      return;
+    }
+    setMsg("O adversário está avaliando…");
+    let aiCp = 0;
+    try {
+      if (game.variantId === "standard") {
+        const e = getEngine(BASE_ENGINES[0], "play");
+        const r = await e.go(game.fen(), { depth: 10 });
+        aiCp = r.lines[0] ? lineCp(r.lines[0]) : 0;
+        if (game.turn() !== (human === "w" ? "b" : "w")) aiCp = -aiCp;
+        // lineCp é do ponto de vista de quem joga; ajusta para o ponto de vista da IA
+        const sideToMove = game.turn();
+        const aiSide = human === "w" ? "b" : "w";
+        aiCp = sideToMove === aiSide ? (r.lines[0] ? lineCp(r.lines[0]) : 0) : -(r.lines[0] ? lineCp(r.lines[0]) : 0);
+      } else {
+        const r = await variantMove(game as VGame, 3);
+        aiCp = game.turn() === (human === "w" ? "b" : "w") ? r.score : -r.score;
+      }
+    } catch { /* aceita se não conseguir avaliar */ }
+    if (aiCp <= 40) {
+      setForced({ result: "1/2-1/2", reason: "Empate por acordo" });
+      setMsg("");
+    } else setMsg("O adversário recusou o empate (está melhor).");
+  };
+  const askHint = async () => {
+    if (!game || game.variantId !== "standard" || over) return;
+    setMsg("Calculando dica com Stockfish…");
+    try {
+      const e = getEngine(BASE_ENGINES[0], "hint");
+      const r = await e.go(game.fen(), { depth: 12 });
+      if (r.best) {
+        setHint([r.best.slice(0, 2), r.best.slice(2, 4)]);
+        setMsg(`Dica: ${uciToSan(game.fen(), r.best)} (${r.lines[0] ? fmtScore(r.lines[0].cp, r.lines[0].mate) : ""})`);
+      }
+    } catch {
+      setMsg("Dica indisponível.");
+    }
+  };
+
+  const canMove = !!game && !over && (human === "both" || turn === human) && !thinking;
+  const orient: "w" | "b" = human === "b" ? "b" : "w";
+  const orientation = flip ? (orient === "w" ? "b" : "w") : orient;
+  const oppName = cfg.mode === "ai" ? (cfg.variant === "standard" ? `${persona.avatar} ${persona.name}` : `🤖 Minimax nível ${cfg.level}`) : "Jogador 2";
+  const bottomColor = orientation;
+  const topColor = bottomColor === "w" ? "b" : "w";
+  const nameOf = (c: "w" | "b") => (cfg.mode === "local" ? (c === "w" ? "Brancas" : "Pretas") : c === human ? "Você" : oppName);
+
+  if (!game && !hideSetup) {
+    return (
+      <div className="panel mx-auto max-w-3xl p-5">
+        <h2 className="mb-4 text-lg font-bold">{title || "Nova partida"}: {variantTitle(cfg.variant)}</h2>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <span className="label">Modo</span>
+            <div className="flex gap-2">
+              <button className={`btn flex-1 ${cfg.mode === "ai" ? "btn-primary" : ""}`} onClick={() => setCfg({ ...cfg, mode: "ai" })}>Contra IA</button>
+              <button className={`btn flex-1 ${cfg.mode === "local" ? "btn-primary" : ""}`} onClick={() => setCfg({ ...cfg, mode: "local" })}>2 jogadores (local)</button>
+            </div>
+          </div>
+          {cfg.mode === "ai" && (
+            <div>
+              <span className="label">Sua cor</span>
+              <div className="flex gap-2">
+                {([["w", "♔ Brancas"], ["r", "🎲 Sorteio"], ["b", "♚ Pretas"]] as const).map(([c, l]) => (
+                  <button key={c} className={`btn flex-1 ${cfg.color === c ? "btn-primary" : ""}`} onClick={() => setCfg({ ...cfg, color: c })}>{l}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {cfg.mode === "ai" && cfg.variant === "standard" && (
+            <div className="sm:col-span-2">
+              <span className="label">Adversário (motor real com personalidade)</span>
+              <select className="input" value={cfg.personaId} onChange={(e) => setCfg({ ...cfg, personaId: e.target.value })}>
+                {personas.map((p) => <option key={p.id} value={p.id}>{p.avatar} {p.name} — ~{p.elo} Elo ({engines.find((e) => e.id === p.engineId)?.name ?? p.engineId})</option>)}
+              </select>
+              <p className="muted mt-1 text-xs">{persona.desc}</p>
+            </div>
+          )}
+          {cfg.mode === "ai" && cfg.variant !== "standard" && (
+            <div className="sm:col-span-2">
+              <span className="label">Nível do motor Minimax Ultimate: {cfg.level}</span>
+              <input type="range" min={1} max={5} value={cfg.level} onChange={(e) => setCfg({ ...cfg, level: +e.target.value })} className="w-full" />
+              <p className="muted text-xs">O Stockfish só joga xadrez clássico; as variantes usam o motor alpha-beta próprio (profundidade 1–4).</p>
+            </div>
+          )}
+          <div className="sm:col-span-2">
+            <span className="label">Controle de tempo</span>
+            <div className="flex flex-wrap gap-1.5">
+              {TIME_PRESETS.map((t) => <button key={t.id} className={`chip ${cfg.min === t.min && cfg.inc === t.inc ? "chip-on" : ""}`} onClick={() => setCfg({ ...cfg, min: t.min, inc: t.inc })}>{t.label}</button>)}
+            </div>
+            <div className="mt-2 flex items-center gap-2 text-sm">
+              Personalizado: <input type="number" min={0} max={180} className="input !w-20" value={cfg.min} onChange={(e) => setCfg({ ...cfg, min: Math.max(0, +e.target.value) })} /> min +
+              <input type="number" min={0} max={60} className="input !w-20" value={cfg.inc} onChange={(e) => setCfg({ ...cfg, inc: Math.max(0, +e.target.value) })} /> s
+            </div>
+          </div>
+        </div>
+        {err && <p className="mt-3 text-sm text-red-400">{err}</p>}
+        <button className="btn btn-primary mt-5 w-full !py-3 text-base" onClick={start}>▶ Iniciar partida</button>
+      </div>
+    );
+  }
+  if (!game) return null;
+
+  return (
+    <div>
+      <GamePanel
+        game={game}
+        version={version}
+        orientation={orientation}
+        canMove={canMove}
+        onMove={doMove}
+        onFlip={() => setFlip((f) => !f)}
+        arrows={hint ? [hint] : undefined}
+        top={<Clock ms={timed ? disp[topColor] : null} active={!over && turn === topColor} label={<>{nameOf(topColor)} {thinking && topColor !== human && <span className="ml-1 animate-pulse text-xs opacity-70">pensando…</span>}</>} />}
+        bottom={<Clock ms={timed ? disp[bottomColor] : null} active={!over && turn === bottomColor} label={nameOf(bottomColor)} />}
+        side={
+          <div className="panel p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <b>{variantTitle(cfg.variant)}</b>
+              <span className="chip">{over ? "Encerrada" : `Vez: ${turn === "w" ? "Brancas" : "Pretas"}`}</span>
+            </div>
+            {over && status && (
+              <div className="mb-2 rounded-xl bg-[var(--accent)]/15 p-3 text-center">
+                <p className="text-lg font-bold">{status.result === "1/2-1/2" ? "Empate" : status.result === "1-0" ? "Brancas vencem" : "Pretas vencem"}</p>
+                <p className="muted text-sm">{status.reason} · {status.result}</p>
+              </div>
+            )}
+            {!over && game.inCheck() && <p className="mb-2 rounded bg-red-500/20 p-1 text-center text-sm text-red-300">Xeque!</p>}
+            {info && <p className="muted mb-2 text-xs">{info}</p>}
+            {msg && <p className="mb-2 text-xs text-amber-300">{msg}</p>}
+            {err && <p className="mb-2 text-xs text-red-400">{err}</p>}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button className="btn" onClick={undo} disabled={!game.history().length || thinking}>↩ Desfazer</button>
+              <button className="btn" onClick={askHint} disabled={game.variantId !== "standard" || over || !canMove}>💡 Dica</button>
+              <button className="btn" onClick={offerDraw} disabled={over}>🤝 Empate</button>
+              <button className="btn btn-danger" onClick={resign} disabled={over}>🏳 Abandonar</button>
+              <button className="btn col-span-2" onClick={() => { token.current++; setGame(null); setThinking(false); }}>Nova partida / configurar</button>
+            </div>
+          </div>
+        }
+      />
+      {extraSide}
+    </div>
+  );
+}

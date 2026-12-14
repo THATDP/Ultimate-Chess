@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  --bg: #0b0d14;
+  --panel: #141826;
+  --panel2: #1b2133;
+  --text: #e8ebf5;
+  --muted: #9aa3bd;
+  --border: rgba(255, 255, 255, 0.09);
+  --accent: #f5b942;
+}
+[data-theme="light"] {
+  --bg: #eef0f6;
+  --panel: #ffffff;
+  --panel2: #f3f5fb;
+  --text: #161a2b;
+  --muted: #5a6280;
+  --border: rgba(20, 24, 50, 0.12);
+}
+html, body { background: var(--bg); color: var(--text); font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; }
+[data-theme="light"] .btn, [data-theme="light"] .chip, [data-theme="light"] .input { background: rgba(20, 24, 50, 0.06); border-color: rgba(20, 24, 50, 0.14); }
+[data-theme="light"] aside .hover\:bg-white\/10:hover, [data-theme="light"] .hover\:bg-white\/10:hover { background: rgba(20, 24, 50, 0.08); }
+[data-compact="1"] .panel { padding: 0.6rem; }
+[data-compact="1"] main { padding-top: 0.75rem; }
+
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 1rem; }
+.panel2 { background: var(--panel2); border: 1px solid var(--border); border-radius: 0.9rem; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; padding: 0.4rem 0.75rem; border-radius: 0.65rem; background: rgba(255, 255, 255, 0.07); border: 1px solid var(--border); font-size: 0.85rem; cursor: pointer; transition: all 0.15s; color: var(--text); }
+.btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.15); transform: translateY(-1px); }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn-primary { background: var(--accent); color: #111; border-color: transparent; font-weight: 700; }
+.btn-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+.btn-danger { background: #b91c1c; color: #fff; border-color: transparent; }
+.chip { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.15rem 0.6rem; border-radius: 999px; font-size: 0.75rem; background: rgba(255, 255, 255, 0.07); border: 1px solid var(--border); cursor: default; color: var(--text); }
+button.chip { cursor: pointer; }
+.chip-on { background: var(--accent); color: #111; font-weight: 700; }
+.input { width: 100%; padding: 0.5rem 0.75rem; border-radius: 0.65rem; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border); color: var(--text); font-size: 0.9rem; outline: none; }
+.input:focus { border-color: var(--accent); }
+select.input option { background: var(--panel); color: var(--text); }
+.label { display: block; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 0.25rem; }
+.h1 { font-size: clamp(1.6rem, 3.4vw, 2.4rem); font-weight: 800; letter-spacing: -0.02em; }
+.muted { color: var(--muted); }
+.tabs { display: flex; gap: 0.25rem; flex-wrap: wrap; border-bottom: 1px solid var(--border); margin-bottom: 1rem; }
+.tab { padding: 0.55rem 0.9rem; font-size: 0.88rem; border-bottom: 2px solid transparent; cursor: pointer; opacity: 0.7; background: none; color: var(--text); }
+.tab:hover { opacity: 1; }
+.tab-on { border-color: var(--accent); opacity: 1; font-weight: 700; color: var(--accent); }
+.badge-ok { background: #16a34a33; color: #4ade80; border: 1px solid #16a34a66; }
+.badge-exp { background: #f59e0b33; color: #fbbf24; border: 1px solid #f59e0b66; }
+.page { animation: pageIn 0.35s ease-out; }
+@keyframes pageIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes ucslide { from { transform: translate(var(--dx), var(--dy)); } to { transform: translate(0, 0); } }
+.uc-slide { animation: ucslide var(--dur, 200ms) ease-out; }
+.uc-glyph { line-height: 1; text-shadow: 0 2px 4px rgba(0, 0, 0, 0.4); }
+@keyframes floaty { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-12px) rotate(2deg); } }
+.floaty { animation: floaty 6s ease-in-out infinite; }
+@keyframes pulseGlow { 0%, 100% { box-shadow: 0 0 0 0 rgba(245, 185, 66, 0.5); } 50% { box-shadow: 0 0 0 10px rgba(245, 185, 66, 0); } }
+.pulse { animation: pulseGlow 2s infinite; }
+@media (prefers-reduced-motion: reduce) { .page, .uc-slide, .floaty, .pulse { animation: none; } }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(150, 160, 190, 0.3); border-radius: 8px; }
