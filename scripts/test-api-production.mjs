@@ -137,6 +137,8 @@ await check("GET tournaments", async () => {
 
 if (failures.length) {
   console.error(`Production API smoke failed (${failures.length} checks). Details above; response bodies and credentials were not printed.`);
+  const annotation = failures.join(" | ").replace(/[\r\n]/g, " ");
+  console.log(`::error title=Production API smoke::${annotation}`);
   process.exit(1);
 }
 
