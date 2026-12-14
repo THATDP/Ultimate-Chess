@@ -9,6 +9,7 @@ import { VARIANTS, configFor, encodeCustom, type CustomSpec } from "@/lib/varian
 import { boardToString, parseBoard, sqName, type Piece, type VRules } from "@/lib/vengine";
 import { api, useMe } from "@/lib/api";
 import { useCreations, useSettings, writeLocal } from "@/lib/store";
+import { IS_GITHUB_PAGES } from "@/lib/deployment";
 
 const RULES: [keyof VRules, string][] = [
   ["koth", "Rei da Colina (rei no centro vence)"], ["threeCheck", "Três xeques"], ["racing", "Corrida de reis (sem xeques; vence quem chega à última fileira)"], ["extinction", "Extinção (acabar com um tipo de peça vence)"],
@@ -108,7 +109,7 @@ export default function Creator() {
               <div className="flex flex-wrap gap-2">
                 <Link href={href} className="btn btn-primary" onClick={(e) => { const er = validate(); if (er) { e.preventDefault(); setMsg(er); } }}>▶ Jogar esta criação</Link>
                 <button className="btn" onClick={() => { const er = validate(); if (er) return setMsg(er); setSaved([{ id: Math.random().toString(36).slice(2, 8), name, data: id, date: Date.now() }, ...saved]); setMsg("Salvo em Minhas criações."); }}>💾 Salvar</button>
-                <button className="btn" onClick={async () => { const er = validate(); if (er) return setMsg(er); if (!me) return setMsg("Entre (Multiplayer/Perfil) para compartilhar."); const r = await api("/api/creations", { name, data: id }); setMsg(r.error || "Compartilhado na Comunidade! 🎉"); }}>🌍 Compartilhar</button>
+                <button className="btn" disabled={IS_GITHUB_PAGES} onClick={async () => { const er = validate(); if (er) return setMsg(er); if (!me) return setMsg("Entre (Multiplayer/Perfil) para compartilhar."); const r = await api("/api/creations", { name, data: id }); setMsg(r.error || "Compartilhado na Comunidade! 🎉"); }}>{IS_GITHUB_PAGES ? "🌍 Compartilhar (servidor necessário)" : "🌍 Compartilhar"}</button>
                 <button className="btn" onClick={() => { setJson(JSON.stringify(spec, null, 2)); setMsg("JSON gerado abaixo."); }}>⬇ Exportar JSON</button>
                 <button className="btn" onClick={() => { try { const x = JSON.parse(json) as CustomSpec; const c = configFor(encodeCustom(x)); const b = parseBoard(c.setup, c.w, c.h); setW(c.w); setH(c.h); setName(c.name); setRules(c.rules); setWalls(c.blocked || []); setLava(c.hazards || []); setPcs(Object.fromEntries(b.map((p, i) => [sqName(i, c.w), p]).filter(([, p]) => p) as [string, Piece][])); setMsg("Importado!"); } catch { setMsg("JSON inválido."); } }}>⬆ Importar JSON</button>
               </div>

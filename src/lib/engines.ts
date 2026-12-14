@@ -1,5 +1,6 @@
 // Camada de motores: UCI real (Stockfish WASM em Web Worker), motor próprio e personalidades.
 import { Chess } from "chess.js";
+import { publicAsset } from "./deployment";
 import { bookMove } from "./openings";
 import { VGame } from "./vengine";
 import { configFor } from "./variants";
@@ -152,8 +153,8 @@ export interface EngineDef {
   custom?: boolean;
 }
 export const BASE_ENGINES: EngineDef[] = [
-  { id: "sf-lite", name: "Stockfish 17.1 Lite", kind: "uci", url: "/engines/stockfish-17.1-lite-single-03e3232.js", desc: "Stockfish 17.1 real (NNUE leve) em WebAssembly. Força profissional." },
-  { id: "sf-asm", name: "Stockfish 17.1 ASM.js", kind: "uci", url: "/engines/stockfish-17.1-asm-341ff22.js", desc: "Build asm.js do Stockfish 17.1 (sem WebAssembly). Carrega mais devagar." },
+  { id: "sf-lite", name: "Stockfish 17.1 Lite", kind: "uci", url: publicAsset("/engines/stockfish-17.1-lite-single-03e3232.js"), desc: "Stockfish 17.1 real (NNUE leve) em WebAssembly. Força profissional." },
+  { id: "sf-asm", name: "Stockfish 17.1 ASM.js", kind: "uci", url: publicAsset("/engines/stockfish-17.1-asm-341ff22.js"), desc: "Build asm.js do Stockfish 17.1 (sem WebAssembly). Carrega mais devagar." },
   { id: "minimax", name: "Minimax Ultimate", kind: "builtin", desc: "Motor próprio alpha-beta (material + posição). Joga xadrez clássico e todas as variantes." },
 ];
 

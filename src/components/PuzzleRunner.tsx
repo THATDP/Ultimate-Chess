@@ -4,6 +4,7 @@ import GamePanel from "./GamePanel";
 import { ClassicGame } from "@/lib/game";
 import { bump } from "@/lib/store";
 import { playSound } from "@/lib/sound";
+import { publicAsset } from "@/lib/deployment";
 
 export interface Puzzle {
   fen: string;
@@ -22,7 +23,7 @@ type Cat = "m1" | "m2" | "m3" | "tac" | "def" | "blunder";
 let cache: Record<Cat, Puzzle[]> | null = null;
 export async function loadPuzzles() {
   if (cache) return cache;
-  const r = await fetch("/data/puzzles.json");
+  const r = await fetch(publicAsset("/data/puzzles.json"));
   cache = await r.json();
   return cache!;
 }

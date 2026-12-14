@@ -1,6 +1,9 @@
 node_modules/
 .next/
+.next-pages/
+next-pages/
 out/
+.github-pages-api-backup/
 dist/
 coverage/
 .env

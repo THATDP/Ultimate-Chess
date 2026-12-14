@@ -1,6 +1,8 @@
 "use client";
 import { useState } from "react";
+import Link from "next/link";
 import { api } from "@/lib/api";
+import { IS_GITHUB_PAGES } from "@/lib/deployment";
 
 export default function AuthBox({ onDone }: { onDone: () => void }) {
   const [mode, setMode] = useState<"login" | "register">("login");
@@ -16,6 +18,13 @@ export default function AuthBox({ onDone }: { onDone: () => void }) {
     if (r.error) setErr(r.error);
     else onDone();
   };
+  if (IS_GITHUB_PAGES) return (
+    <div className="panel p-4 text-center">
+      <p className="mb-2 font-semibold">Contas online indisponíveis nesta publicação</p>
+      <p className="muted mb-3 text-sm">Para autenticação é necessário um servidor Node.js com PostgreSQL. Você ainda pode jogar e salvar progresso localmente neste navegador.</p>
+      <Link className="btn btn-primary" href="/play">Jogar agora</Link>
+    </div>
+  );
   return (
     <div className="panel mx-auto max-w-md p-5">
       <div className="tabs">
