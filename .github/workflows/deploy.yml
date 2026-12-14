@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      run_online_games_e2e:
+        description: "Create disposable production users and run the two-user online-game test (manual cleanup follows)."
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,6 +60,14 @@ jobs:
       - name: Smoke-test the live Supabase API
         run: npm run test:api-production
         env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+
+      - name: Two-user production online-games E2E (explicit opt-in)
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e }}
+        run: npm run test:e2e:online-production
+        env:
+          ALLOW_PRODUCTION_E2E: "true"
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
 

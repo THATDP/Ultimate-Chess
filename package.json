@@ -12,6 +12,7 @@
     "test:api-production": "node scripts/test-api-production.mjs",
     "test:pages-production": "node scripts/test-pages-production.mjs",
     "test:e2e:auth": "node scripts/test-auth-e2e.mjs",
+    "test:e2e:online-production": "node scripts/test-online-games-production.mjs",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
