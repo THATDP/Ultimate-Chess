@@ -16,7 +16,10 @@ npm run build && npm start
 Requisitos: Node 20+ e PostgreSQL. Endpoint de saúde: `GET /api/health`.
 
 ### Deploy
-Qualquer host Node com PostgreSQL (Render, Railway, Fly.io, VPS, Docker). Defina `DATABASE_URL`, rode `npx drizzle-kit push` uma vez e `npm run build && npm start`. O front-end não precisa de chaves externas; senhas usam scrypt e a sessão é um cookie `httpOnly`. GitHub Pages só hospeda conteúdo estático e não executa as rotas Next.js `/api` nem o acesso PostgreSQL; não é compatível com a aplicação completa sem um backend Node separado e uma configuração de proxy/API que este projeto não fornece. (A preferência por Supabase/Vite do enunciado foi substituída pelo stack do ambiente: Next.js + Postgres próprio; o multiplayer é sincronizado por polling de 1 s nas rotas `/api`, sem depender de serviços externos.)
+Qualquer host Node com PostgreSQL (Render, Railway, Fly.io, VPS, Docker). Defina `DATABASE_URL`, rode `npx drizzle-kit push` uma vez e `npm run build && npm start`. O front-end não precisa de chaves externas; senhas usam scrypt e a sessão é um cookie `httpOnly`. (O multiplayer é sincronizado por polling de 1 s nas rotas `/api`, sem depender de serviços externos.)
+
+### GitHub Pages
+O workflow `.github/workflows/deploy.yml` publica automaticamente uma exportação estática em <https://thatdp.github.io/Ultimate-Chess/>. O tabuleiro local, IA/Stockfish, variantes, escola, treinamento e progresso armazenado no navegador funcionam nessa publicação. O GitHub Pages não executa as rotas Next.js `/api` nem acessa PostgreSQL; por isso, contas, multiplayer sincronizado, chat, comunidade e torneios online ficam desativados no Pages. Esses recursos continuam disponíveis ao executar a aplicação completa em um host Node com PostgreSQL, conforme as instruções acima. Para validar localmente a exportação usada no deploy, rode `npm run build:pages` (o script restaura as rotas `/api` ao terminar).
 
 ## O que existe (e como foi verificado)
 

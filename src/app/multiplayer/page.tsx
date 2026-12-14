@@ -6,6 +6,7 @@ import AuthBox from "@/components/AuthBox";
 import { api, useMe, usePoll } from "@/lib/api";
 import { VARIANTS } from "@/lib/variants";
 import { TIME_PRESETS } from "@/components/PlayClient";
+import { IS_GITHUB_PAGES, multiplayerRoomHref } from "@/lib/deployment";
 
 interface GB { code: string; title: string; status: string; result: string; moves: number; timeBase: number; inc: number; rated: boolean; white: { name: string; elo: number } | null; black: { name: string; elo: number } | null; creatorId: number; tournamentId: number | null }
 const tc = (g: GB) => (g.timeBase ? `${g.timeBase / 60000}+${g.inc / 1000}` : "∞");
@@ -18,7 +19,7 @@ function List({ title, games, action }: { title: string; games: GB[]; action: st
       {games.length === 0 && <p className="muted py-3 text-center text-sm">Nada por aqui ainda.</p>}
       <div className="space-y-1.5">
         {games.map((g) => (
-          <Link key={g.code} href={`/multiplayer/${g.code}`} className="flex items-center justify-between rounded-lg bg-white/5 px-3 py-2 text-sm hover:bg-white/10">
+          <Link key={g.code} href={multiplayerRoomHref(g.code)} className="flex items-center justify-between rounded-lg bg-white/5 px-3 py-2 text-sm hover:bg-white/10">
             <span>
               <b>{g.white?.name ?? "—"}</b> <span className="opacity-50">vs</span> <b>{g.black?.name ?? "—"}</b>
               <span className="muted ml-2 text-xs">{g.title} · {tc(g)}{g.rated ? " · ranqueada" : ""}{g.tournamentId ? " · torneio" : ""}</span>
@@ -34,8 +35,8 @@ function List({ title, games, action }: { title: string; games: GB[]; action: st
 export default function Multiplayer() {
   const { me, loading, refresh } = useMe();
   const router = useRouter();
-  const { data } = usePoll<{ open: GB[]; live: GB[]; finished: GB[] }>("/api/games?view=public", 3000);
-  const { data: mine } = usePoll<{ games: GB[] }>(me ? "/api/games?view=mine" : null, 4000);
+  const { data } = usePoll<{ open: GB[]; live: GB[]; finished: GB[] }>(IS_GITHUB_PAGES ? null : "/api/games?view=public", 3000);
+  const { data: mine } = usePoll<{ games: GB[] }>(!IS_GITHUB_PAGES && me ? "/api/games?view=mine" : null, 4000);
   const [variant, setVariant] = useState("standard");
   const [preset, setPreset] = useState("blitz5");
   const [color, setColor] = useState("r");
@@ -47,8 +48,15 @@ export default function Multiplayer() {
     const t = TIME_PRESETS.find((x) => x.id === preset)!;
     const r = await api<{ code: string }>("/api/games", { variant, minutes: t.min, inc: t.inc, color, isPublic: pub, rated });
     if (r.error) setErr(r.error);
-    else router.push(`/multiplayer/${r.code}`);
+    else router.push(multiplayerRoomHref(r.code));
   };
+  if (IS_GITHUB_PAGES) return (
+    <div className="panel mx-auto max-w-2xl p-6 text-center">
+      <h1 className="h1 mb-2">Multiplayer online</h1>
+      <p className="muted mb-4">Salas sincronizadas, contas e relógios compartilhados precisam de um servidor Node.js com PostgreSQL. Nesta publicação estática, use o modo local no mesmo dispositivo ou jogue contra a IA.</p>
+      <div className="flex flex-wrap justify-center gap-2"><Link className="btn btn-primary" href="/play">Jogar contra a IA</Link><Link className="btn" href="/variants">Explorar variantes</Link></div>
+    </div>
+  );
   if (loading) return <p className="p-6">Carregando…</p>;
   return (
     <div className="mx-auto max-w-6xl">
@@ -80,7 +88,7 @@ export default function Multiplayer() {
             </div>
             <div className="panel p-4">
               <h3 className="mb-2 font-bold">Entrar com código</h3>
-              <div className="flex gap-2"><input className="input uppercase" placeholder="ABC123" value={code} maxLength={6} onChange={(e) => setCode(e.target.value.toUpperCase())} /><button className="btn btn-primary" onClick={() => code && router.push(`/multiplayer/${code}`)}>Ir</button></div>
+              <div className="flex gap-2"><input className="input uppercase" placeholder="ABC123" value={code} maxLength={6} onChange={(e) => setCode(e.target.value.toUpperCase())} /><button className="btn btn-primary" onClick={() => code && router.push(multiplayerRoomHref(code))}>Ir</button></div>
             </div>
           </div>
           <div className="grid gap-4 xl:grid-cols-2">

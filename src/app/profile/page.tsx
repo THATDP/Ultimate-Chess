@@ -6,6 +6,7 @@ import { api, useMe } from "@/lib/api";
 import { loadPgnGame } from "@/lib/game";
 import { ACHIEVEMENTS, levelOf, missionsFor, useSavedGames, useStats, xpForLevel, writeLocal } from "@/lib/store";
 import { variantTitle } from "@/lib/variants";
+import { IS_GITHUB_PAGES } from "@/lib/deployment";
 import { PERSONAS } from "@/lib/engines";
 import Link from "next/link";
 
@@ -29,7 +30,9 @@ export default function Profile() {
       <div className="grid gap-4 md:grid-cols-2">
         <div className="panel p-4">
           <h3 className="mb-2 font-bold">Conta online</h3>
-          {loading ? "…" : me ? (
+          {IS_GITHUB_PAGES ? (
+            <div><p className="muted mb-3 text-sm">Contas e estatísticas online exigem o backend Node.js/PostgreSQL, que não é executado pelo GitHub Pages. Seu progresso local, histórico e conquistas aparecem ao lado.</p><Link className="btn" href="/play">Jogar localmente</Link></div>
+          ) : loading ? "…" : me ? (
             <div>
               <p className="text-xl font-bold">{me.name} {me.guest && <span className="chip">convidado</span>}</p>
               <p className="muted">ELO {me.elo} · {me.wins}V {me.draws}E {me.losses}D · {me.xp} XP online</p>

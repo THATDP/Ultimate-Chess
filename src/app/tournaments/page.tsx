@@ -5,20 +5,28 @@ import { useState } from "react";
 import AuthBox from "@/components/AuthBox";
 import { api, useMe, usePoll } from "@/lib/api";
 import { VARIANTS } from "@/lib/variants";
+import { IS_GITHUB_PAGES, tournamentDetailHref } from "@/lib/deployment";
 
 interface T { id: number; name: string; format: string; variant: string; timeBase: number; inc: number; status: string; players: number; round: number; maxRounds: number; winner: string | null; season: number }
 
 export default function Tournaments() {
   const { me, refresh } = useMe();
   const router = useRouter();
-  const { data } = usePoll<{ tournaments: T[]; ranking: { name: string; pts: number }[] }>("/api/tournaments", 4000);
+  const { data } = usePoll<{ tournaments: T[]; ranking: { name: string; pts: number }[] }>(IS_GITHUB_PAGES ? null : "/api/tournaments", 4000);
   const [f, setF] = useState({ name: "", format: "elim", variant: "standard", minutes: 5, inc: 0 });
   const [err, setErr] = useState("");
   const create = async () => {
     const r = await api<{ id: number }>("/api/tournaments", f);
-    if (r.error) setErr(r.error); else router.push(`/tournaments/${r.id}`);
+    if (r.error) setErr(r.error); else router.push(tournamentDetailHref(r.id));
   };
   const badge = (s: string) => (s === "open" ? "badge-ok" : s === "running" ? "badge-exp" : "");
+  if (IS_GITHUB_PAGES) return (
+    <div className="panel mx-auto max-w-2xl p-6 text-center">
+      <h1 className="h1 mb-2">Torneios online</h1>
+      <p className="muted mb-4">Torneios, ranking e partidas sincronizadas precisam de um servidor Node.js com PostgreSQL. O GitHub Pages não executa APIs nem mantém um banco de dados.</p>
+      <div className="flex flex-wrap justify-center gap-2"><Link className="btn btn-primary" href="/play">Jogar contra a IA</Link><Link className="btn" href="/variants">Explorar variantes</Link></div>
+    </div>
+  );
   return (
     <div className="mx-auto max-w-6xl">
       <h1 className="h1">Torneios e Campeonatos</h1>
@@ -26,7 +34,7 @@ export default function Tournaments() {
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
         <div className="space-y-2">
           {(data?.tournaments ?? []).map((t) => (
-            <Link key={t.id} href={`/tournaments/${t.id}`} className="panel flex items-center justify-between p-4 transition hover:border-[var(--accent)]">
+            <Link key={t.id} href={tournamentDetailHref(t.id)} className="panel flex items-center justify-between p-4 transition hover:border-[var(--accent)]">
               <div><b>{t.name}</b><p className="muted text-xs">{t.format === "elim" ? "Eliminatório" : "Suíço"} · {VARIANTS.find((v) => v.id === t.variant.split(":")[0])?.name ?? "Clássico"} · {t.timeBase / 60000}+{t.inc / 1000} · {t.players} jogador(es)</p></div>
               <div className="text-right"><span className={`chip ${badge(t.status)}`}>{t.status === "open" ? "Inscrições abertas" : t.status === "running" ? `Rodada ${t.round}/${t.maxRounds}` : `🏆 ${t.winner ?? "—"}`}</span></div>
             </Link>

@@ -1,4 +1,5 @@
 // Conjuntos de peças (SVGs locais em /public/pieces), tabuleiros e cenários.
+import { publicAsset } from "@/lib/deployment";
 export type PieceMaterial = "wood" | "marble" | "crystal" | "metal" | "ghost" | "fire" | "robot" | "plain" | "gold";
 export type PieceType = "k" | "q" | "r" | "b" | "n" | "p";
 export type PieceAssetKey = `${"w" | "b"}${"K" | "Q" | "R" | "B" | "N" | "P"}`;
@@ -257,5 +258,5 @@ export function isCustomPieceSet(value: unknown): value is CustomPieceSet {
 
 export const pieceSrc = (set: PieceSet, c: "w" | "b", t: string): string => {
   const key = `${c}${t === "a" ? "B" : t === "c" ? "R" : t.toUpperCase()}` as PieceAssetKey;
-  return set.customSvg?.[key] ?? (set.dir ? `/pieces/${set.dir}/${key}.svg` : "");
+  return set.customSvg?.[key] ?? (set.dir ? publicAsset(`/pieces/${set.dir}/${key}.svg`) : "");
 };
