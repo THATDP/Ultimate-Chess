@@ -42,12 +42,23 @@ jobs:
       - name: Type-check
         run: npm run typecheck
 
+      - name: Auth and private-game security tests
+        run: npm run test:auth && npm run test:security
+
+      - name: Build Supabase Edge Function bundles
+        run: |
+          npm run build:supabase-function
+          node --input-type=module --check < supabase/functions/ultimate-chess-api/.generated.js
+          node --input-type=module --check < supabase/functions/username-auth/.generated.js
+
       - name: Build static site for the repository path
         run: npm run build:pages
         env:
           GITHUB_PAGES_BUILD: "true"
           NEXT_PUBLIC_GITHUB_PAGES: "true"
           NEXT_PUBLIC_BASE_PATH: /Ultimate-Chess
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

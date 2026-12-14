@@ -1,13 +1,13 @@
 import { db } from "@/db";
 import { games, players, viewers, chat, type MoveRec } from "@/db/schema";
 import { eq, and, desc, gt } from "drizzle-orm";
-import crypto from "node:crypto";
+import { canAccessGame, newGameCode } from "@/lib/game-access";
 import { makeGame } from "@/lib/game";
 import { configFor } from "@/lib/variants";
 
 export type GameRow = typeof games.$inferSelect;
 
-export const newCode = () => crypto.randomBytes(4).toString("hex").slice(0, 6).toUpperCase();
+export const newCode = newGameCode;
 
 export function validVariant(v: string): boolean {
   try {
@@ -79,6 +79,13 @@ export async function viewGame(code: string, meId: number | null, vkey: string) 
   let rows = await db.select().from(games).where(eq(games.code, code)).limit(1);
   let row = rows[0];
   if (!row) return null;
+  if (!canAccessGame({
+    isPublic: row.isPublic,
+    creatorId: row.creatorId,
+    whiteId: row.whiteId,
+    blackId: row.blackId,
+    inviteeId: row.inviteeId,
+  }, meId)) return null;
   const now = Date.now();
   if (row.status === "active" && row.timeBase > 0) {
     const rem = remaining(row, now);

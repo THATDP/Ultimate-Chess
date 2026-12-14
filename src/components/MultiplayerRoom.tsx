@@ -9,7 +9,7 @@ import { api, useMe } from "@/lib/api";
 import { makeGame } from "@/lib/game";
 import { variantTitle } from "@/lib/variants";
 import { writeLocal } from "@/lib/store";
-import { IS_GITHUB_PAGES, multiplayerRoomHref, tournamentDetailHref, withPublicBasePath } from "@/lib/deployment";
+import { ONLINE_ENABLED, multiplayerRoomHref, tournamentDetailHref, withPublicBasePath } from "@/lib/deployment";
 
 interface P { id: number; name: string; elo: number }
 interface View {
@@ -34,7 +34,7 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (IS_GITHUB_PAGES || !code) return;
+    if (!ONLINE_ENABLED || !code) return;
     let stop = false;
     if (!vk.current) vk.current = Math.random().toString(36).slice(2, 12);
     const load = async () => {
@@ -59,10 +59,10 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
     } catch { return null; }
   }, [view?.moves.length, view?.startFen, view?.variant]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (IS_GITHUB_PAGES) return (
+  if (!ONLINE_ENABLED) return (
     <div className="panel mx-auto max-w-2xl p-6 text-center">
       <h1 className="h1 mb-2">Partidas online</h1>
-      <p className="muted mb-4">O GitHub Pages não executa o servidor de salas, contas e relógios sincronizados. As partidas locais contra outra pessoa no mesmo dispositivo, contra a IA e as variantes continuam disponíveis.</p>
+      <p className="muted mb-4">As salas online dependem da configuração do backend Supabase. As partidas locais contra outra pessoa no mesmo dispositivo, contra a IA e as variantes continuam disponíveis.</p>
       <div className="flex flex-wrap justify-center gap-2"><Link className="btn btn-primary" href="/play">Jogar contra a IA</Link><Link className="btn" href="/variants">Explorar variantes</Link><Link className="btn" href="/">Início</Link></div>
     </div>
   );

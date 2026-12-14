@@ -3,6 +3,7 @@ import { games, chat } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { currentPlayer, json, clean } from "@/lib/server/auth";
 import { viewGame, applyServerMove, finishGame } from "@/lib/server/gamesvc";
+import { canAccessGame } from "@/lib/game-access";
 
 export const dynamic = "force-dynamic";
 type Ctx = { params: Promise<{ code: string }> };
@@ -21,7 +22,7 @@ export async function POST(req: Request, { params }: Ctx) {
   const { code: raw } = await params;
   const code = raw.toUpperCase();
   const me = await currentPlayer();
-  if (!me) return json({ error: "Entre ou jogue como convidado primeiro." }, 401);
+  if (!me) return json({ error: "Entre com uma conta para jogar online." }, 401);
   let b: { action?: string; from?: string; to?: string; promo?: string; drop?: string; text?: string };
   try {
     b = await req.json();
@@ -31,6 +32,13 @@ export async function POST(req: Request, { params }: Ctx) {
   const rows = await db.select().from(games).where(eq(games.code, code)).limit(1);
   const row = rows[0];
   if (!row) return json({ error: "Partida não encontrada." }, 404);
+  if (!canAccessGame({
+    isPublic: row.isPublic,
+    creatorId: row.creatorId,
+    whiteId: row.whiteId,
+    blackId: row.blackId,
+    inviteeId: row.inviteeId,
+  }, me.id)) return json({ error: "Partida não encontrada." }, 404);
   const color = row.whiteId === me.id ? "w" : row.blackId === me.id ? "b" : null;
   const act = b.action;
 

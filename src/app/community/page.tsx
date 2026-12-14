@@ -5,7 +5,7 @@ import { useState } from "react";
 import AuthBox from "@/components/AuthBox";
 import { api, useMe, usePoll } from "@/lib/api";
 import { TIME_PRESETS } from "@/components/PlayClient";
-import { IS_GITHUB_PAGES, multiplayerRoomHref } from "@/lib/deployment";
+import { ONLINE_ENABLED, multiplayerRoomHref } from "@/lib/deployment";
 
 interface Pl { id: number; name: string; elo: number; wins: number; losses: number; draws: number; online: boolean }
 interface Soc {
@@ -17,8 +17,8 @@ interface Cr { id: number; name: string; authorName: string; data: string; likes
 export default function Community() {
   const { me, refresh } = useMe();
   const router = useRouter();
-  const { data, reload } = usePoll<Soc>(IS_GITHUB_PAGES ? null : "/api/social", 2500);
-  const { data: cr, reload: reloadCr } = usePoll<{ creations: Cr[] }>(IS_GITHUB_PAGES ? null : "/api/creations", 8000);
+  const { data, reload } = usePoll<Soc>(!ONLINE_ENABLED ? null : "/api/social", 2500);
+  const { data: cr, reload: reloadCr } = usePoll<{ creations: Cr[] }>(!ONLINE_ENABLED ? null : "/api/creations", 8000);
   const [tab, setTab] = useState("chat");
   const [text, setText] = useState("");
   const [fname, setFname] = useState("");
@@ -40,10 +40,10 @@ export default function Community() {
     void reload();
   };
   const tabs = [["chat", "💬 Chat global"], ["friends", "🤝 Amigos"], ["rank", "🏅 Ranking"], ["gallery", "🧩 Criações"]];
-  if (IS_GITHUB_PAGES) return (
+  if (!ONLINE_ENABLED) return (
     <div className="panel mx-auto max-w-2xl p-6 text-center">
       <h1 className="h1 mb-2">Comunidade online</h1>
-      <p className="muted mb-4">Chat, amizades, ranking e criações compartilhadas dependem de um servidor Node.js com PostgreSQL. Suas criações locais e o progresso do jogo continuam disponíveis neste navegador.</p>
+      <p className="muted mb-4">Chat, amizades, ranking e criações compartilhadas dependem da configuração do backend Supabase. Suas criações locais e o progresso do jogo continuam disponíveis neste navegador.</p>
       <div className="flex flex-wrap justify-center gap-2"><Link className="btn btn-primary" href="/creator">Abrir o criador</Link><Link className="btn" href="/profile">Ver progresso local</Link></div>
     </div>
   );

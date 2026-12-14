@@ -4,7 +4,7 @@ import Board2D from "@/components/Board2D";
 import { useSettings, useStats, levelOf, xpForLevel } from "@/lib/store";
 import { LESSONS } from "@/lib/lessons";
 import { useMe } from "@/lib/api";
-import { IS_GITHUB_PAGES } from "@/lib/deployment";
+import { ONLINE_ENABLED } from "@/lib/deployment";
 
 const START = [
   ..."rnbqkbnr".split("").map((t, i) => ({ sq: String.fromCharCode(97 + i) + "8", t, c: "b" as const })),
@@ -39,7 +39,7 @@ export default function Home() {
           <div>
             <p className="mb-3 text-xs font-semibold uppercase tracking-[0.35em] text-[var(--accent)]">O universo do xadrez</p>
             <h1 className="text-5xl font-black leading-[0.95] tracking-tight sm:text-7xl">ULTIMATE<br /><span className="text-[var(--accent)]">CHESS</span></h1>
-            <p className="muted mt-5 max-w-xl text-lg">{IS_GITHUB_PAGES ? "Xadrez clássico com Stockfish de verdade, variantes com regras próprias, escola do absoluto zero, análise profissional e 3D. Progresso e partidas locais ficam neste navegador." : "Xadrez clássico com Stockfish de verdade, variantes com regras próprias, escola do absoluto zero, análise profissional, 3D e multiplayer sincronizado."}</p>
+            <p className="muted mt-5 max-w-xl text-lg">{!ONLINE_ENABLED ? "Xadrez clássico com Stockfish de verdade, variantes com regras próprias, escola do absoluto zero, análise profissional e 3D. Progresso e partidas locais ficam neste navegador." : "Xadrez clássico com Stockfish de verdade, variantes com regras próprias, escola do absoluto zero, análise profissional, 3D e multiplayer sincronizado."}</p>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link href="/play" className="btn btn-primary pulse !px-6 !py-3 text-base">▶ Jogar agora</Link>
               <Link href="/learn" className="btn !px-5 !py-3 text-base">🎓 Nunca joguei</Link>
@@ -63,9 +63,9 @@ export default function Home() {
           <p className="muted text-xs">{next ? `Nível ${next.level} · lição ${next.id}` : "Desafio diário disponível"}</p>
         </Link>
         <Link href="/multiplayer" className="panel p-4 transition hover:border-[var(--accent)]">
-          <p className="label">{IS_GITHUB_PAGES ? "Modo local" : "Online"}</p>
-          <p className="text-lg font-bold">{me ? `Olá, ${me.name}` : IS_GITHUB_PAGES ? "Progresso neste dispositivo" : "Jogue com outras pessoas"}</p>
-          <p className="muted text-xs">{me ? `ELO ${me.elo} · ${me.wins}V ${me.draws}E ${me.losses}D` : IS_GITHUB_PAGES ? "Contas e partidas online precisam de um servidor" : "Entre ou jogue como convidado"}</p>
+          <p className="label">{!ONLINE_ENABLED ? "Modo local" : "Online"}</p>
+          <p className="text-lg font-bold">{me ? `Olá, ${me.name}` : !ONLINE_ENABLED ? "Progresso neste dispositivo" : "Jogue com outras pessoas"}</p>
+          <p className="muted text-xs">{me ? `ELO ${me.elo} · ${me.wins}V ${me.draws}E ${me.losses}D` : !ONLINE_ENABLED ? "Contas online precisam de configurar o Supabase" : "Entre com sua conta para jogar online"}</p>
         </Link>
       </section>
 
@@ -75,8 +75,8 @@ export default function Home() {
             <div className={`absolute inset-0 bg-gradient-to-br ${t.g} opacity-70 transition group-hover:opacity-100`} />
             <div className="relative">
               <span className="text-4xl">{t.i}</span>
-              <h3 className="mt-3 text-lg font-bold">{IS_GITHUB_PAGES && t.href === "/multiplayer" ? "Multiplayer (servidor necessário)" : t.t}</h3>
-              <p className="muted mt-1 text-sm">{IS_GITHUB_PAGES && t.href === "/multiplayer" ? "Salas online, contas, chat e torneios dependem de um servidor Node.js/PostgreSQL; o restante do app funciona localmente." : t.d}</p>
+              <h3 className="mt-3 text-lg font-bold">{!ONLINE_ENABLED && t.href === "/multiplayer" ? "Multiplayer (Supabase necessário)" : t.t}</h3>
+              <p className="muted mt-1 text-sm">{!ONLINE_ENABLED && t.href === "/multiplayer" ? "Salas online, contas, chat e torneios dependem da configuração do Supabase; os recursos locais continuam disponíveis." : t.d}</p>
             </div>
           </Link>
         ))}

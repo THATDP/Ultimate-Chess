@@ -5,14 +5,14 @@ import { useState } from "react";
 import AuthBox from "@/components/AuthBox";
 import { api, useMe, usePoll } from "@/lib/api";
 import { VARIANTS } from "@/lib/variants";
-import { IS_GITHUB_PAGES, tournamentDetailHref } from "@/lib/deployment";
+import { ONLINE_ENABLED, tournamentDetailHref } from "@/lib/deployment";
 
 interface T { id: number; name: string; format: string; variant: string; timeBase: number; inc: number; status: string; players: number; round: number; maxRounds: number; winner: string | null; season: number }
 
 export default function Tournaments() {
   const { me, refresh } = useMe();
   const router = useRouter();
-  const { data } = usePoll<{ tournaments: T[]; ranking: { name: string; pts: number }[] }>(IS_GITHUB_PAGES ? null : "/api/tournaments", 4000);
+  const { data } = usePoll<{ tournaments: T[]; ranking: { name: string; pts: number }[] }>(!ONLINE_ENABLED ? null : "/api/tournaments", 4000);
   const [f, setF] = useState({ name: "", format: "elim", variant: "standard", minutes: 5, inc: 0 });
   const [err, setErr] = useState("");
   const create = async () => {
@@ -20,10 +20,10 @@ export default function Tournaments() {
     if (r.error) setErr(r.error); else router.push(tournamentDetailHref(r.id));
   };
   const badge = (s: string) => (s === "open" ? "badge-ok" : s === "running" ? "badge-exp" : "");
-  if (IS_GITHUB_PAGES) return (
+  if (!ONLINE_ENABLED) return (
     <div className="panel mx-auto max-w-2xl p-6 text-center">
       <h1 className="h1 mb-2">Torneios online</h1>
-      <p className="muted mb-4">Torneios, ranking e partidas sincronizadas precisam de um servidor Node.js com PostgreSQL. O GitHub Pages não executa APIs nem mantém um banco de dados.</p>
+      <p className="muted mb-4">Torneios, ranking e partidas sincronizadas dependem da configuração do backend Supabase.</p>
       <div className="flex flex-wrap justify-center gap-2"><Link className="btn btn-primary" href="/play">Jogar contra a IA</Link><Link className="btn" href="/variants">Explorar variantes</Link></div>
     </div>
   );
