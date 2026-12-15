@@ -238,11 +238,37 @@ async function openBrowserSessions() {
   const contexts = {};
   const pages = {};
   const pageErrors = { a: [], b: [] };
+  const browserPlayerIds = { a: null, b: null };
+  const apiDiagnostics = { a: [], b: [] };
   try {
     for (const side of ["a", "b"]) {
       contexts[side] = await browser.newContext({ viewport: { width: 1365, height: 950 } });
       pages[side] = await contexts[side].newPage();
       pages[side].on("pageerror", (error) => pageErrors[side].push(error.message));
+      pages[side].on("response", (response) => {
+        const responseUrl = new URL(response.url());
+        const authEndpoint = responseUrl.pathname.endsWith("/functions/v1/username-auth/api/auth");
+        const isGameEndpoint = responseUrl.pathname.includes("/functions/v1/ultimate-chess-api/api/games/");
+        if (!authEndpoint && !isGameEndpoint) return;
+        void (async () => {
+          const requestHeaders = await response.request().allHeaders();
+          let payload = null;
+          try { payload = await response.json(); } catch { /* Keep status-only diagnostics for non-JSON responses. */ }
+          if (authEndpoint && Number.isInteger(payload?.me?.id)) browserPlayerIds[side] = payload.me.id;
+          const encodedCode = isGameEndpoint ? responseUrl.pathname.match(/\/api\/games\/([^/]+)$/)?.[1] : null;
+          let decodedCode = encodedCode ?? "";
+          try { decodedCode = decodeURIComponent(decodedCode); } catch { /* Report only whether it matches the test room. */ }
+          apiDiagnostics[side].push({
+            endpoint: authEndpoint ? "auth" : "game",
+            status: response.status(),
+            hasAuthorization: Boolean(requestHeaders.authorization),
+            playerMatchesExpected: browserPlayerIds[side] === profiles[side].id,
+            roomCodeMatches: isGameEndpoint && activeGameCode ? decodedCode.toUpperCase() === activeGameCode : null,
+            error: typeof payload?.error === "string" ? payload.error : null,
+          });
+          if (apiDiagnostics[side].length > 20) apiDiagnostics[side].shift();
+        })();
+      });
     }
     await Promise.all([loginInBrowser(pages.a, "a"), loginInBrowser(pages.b, "b")]);
     return {
@@ -250,6 +276,8 @@ async function openBrowserSessions() {
       contexts,
       pages,
       pageErrors,
+      browserPlayerIds,
+      apiDiagnostics,
       async close() {
         await browser.close();
       },
@@ -287,7 +315,8 @@ async function createAndJoinFromBrowser(browserSession) {
     const uiText = (await pages.a.locator("body").innerText()).replaceAll(code, "[room]")
       .replaceAll(usernames.a, "A").replaceAll(usernames.b, "B").replace(/\s+/g, " ").slice(0, 450);
     const alerts = await pages.a.getByRole("alert").allTextContents();
-    throw new Error(`A's published UI did not render its waiting room (path=${new URL(pages.a.url()).pathname}, status=${waitingA.status}, seat=${waitingA.me}, alerts=${JSON.stringify(alerts)}, ui=${JSON.stringify(uiText)})`);
+    const browserUrl = new URL(pages.a.url());
+    throw new Error(`A's published UI did not render its waiting room (path=${browserUrl.pathname}, queryMatchesRoom=${browserUrl.searchParams.get("code") === code}, status=${waitingA.status}, seat=${waitingA.me}, browserPlayerMatchesA=${browserSession.browserPlayerIds.a === profiles.a.id}, api=${JSON.stringify(browserSession.apiDiagnostics.a.slice(-10))}, alerts=${JSON.stringify(alerts)}, ui=${JSON.stringify(uiText)})`);
   }
 
   const inviteText = pages.b.getByText(/te desafiou:/);
