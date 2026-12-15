@@ -7,6 +7,7 @@ import GamePanel from "@/components/GamePanel";
 import { Clock } from "@/components/PlayClient";
 import { api, useMe } from "@/lib/api";
 import { supabase } from "@/lib/supabase-browser";
+import type { RealtimeChannel } from "@supabase/supabase-js";
 import { makeGame } from "@/lib/game";
 import { variantTitle } from "@/lib/variants";
 import { writeLocal } from "@/lib/store";
@@ -15,7 +16,7 @@ import { ONLINE_ENABLED, multiplayerRoomHref, tournamentDetailHref, withPublicBa
 interface P { id: number; name: string; elo: number }
 interface View {
   code: string; variant: string; fen: string; startFen: string; moves: { from?: string; to: string; promo?: string; drop?: string }[]; status: string; result: string; reason: string;
-  white: P | null; black: P | null; me: "w" | "b" | null; whiteMs: number; blackMs: number; timeBase: number; inc: number; drawOffer: string | null; rated: boolean; spectators: number; chat: { id: number; name: string; text: string }[]; tournamentId: number | null; revision: number; error?: string;
+  white: P | null; black: P | null; me: "w" | "b" | null; whiteMs: number; blackMs: number; timeBase: number; inc: number; drawOffer: string | null; rated: boolean; spectators: number; chat: { id: number; name: string; text: string }[]; tournamentId: number | null; revision: number; now?: number; error?: string;
 }
 
 export default function MultiplayerRoom({ initialCode }: { initialCode: string }) {
@@ -28,22 +29,27 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
   const [chat, setChat] = useState("");
   const vk = useRef("");
   const [busy, setBusy] = useState(false);
+  const [pendingMove, setPendingMove] = useState<{ revision: number; move: { from?: string; to: string; promo?: string; drop?: string } } | null>(null);
   const viewRef = useRef<View | null>(null);
   const loadRef = useRef<(() => Promise<void>) | null>(null);
   const clockSyncAt = useRef(0);
-  const syncView = useCallback((next: View) => {
+  const syncView = useCallback((next: View, sampledAt = performance.now()) => {
     const current = viewRef.current;
-    if (current?.code === next.code && next.revision < current.revision) return;
+    const nextTime = typeof next.now === "number" && Number.isFinite(next.now) ? next.now : null;
+    const currentTime = typeof current?.now === "number" && Number.isFinite(current.now) ? current.now : null;
+    if (current?.code === next.code && (next.revision < current.revision
+        || (next.revision === current.revision && nextTime !== null && currentTime !== null && nextTime < currentTime))) return;
     viewRef.current = next;
-    clockSyncAt.current = Date.now();
+    clockSyncAt.current = sampledAt;
     setView(next);
+    setPendingMove((pending) => pending && next.revision > pending.revision ? null : pending);
   }, []);
   const readClock = useCallback((color: "w" | "b") => {
     const current = viewRef.current;
     if (!current) return 0;
-    const turn = current.fen.split(" ")[1];
-    const running = current.status === "active" && current.timeBase > 0 && current.moves.length >= 2;
-    const elapsed = running && turn === color ? Math.max(0, Date.now() - clockSyncAt.current) : 0;
+    const turn = current.fen.split(/\s+/)[1];
+    const running = current.status === "active" && current.timeBase > 0;
+    const elapsed = running && turn === color ? Math.max(0, performance.now() - clockSyncAt.current) : 0;
     return (color === "w" ? current.whiteMs : current.blackMs) - elapsed;
   }, []);
   const clockReaders = useMemo(() => ({ w: () => readClock("w"), b: () => readClock("b") }), [readClock]);
@@ -53,7 +59,12 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
     let stopped = false;
     let inFlight = false;
     let refreshPending = false;
+    let realtimeReady = false;
+    let retryDelay = 1_000;
+    let retryTimer: number | null = null;
+    let pollTimer: number | null = null;
     let triggerTimer: number | null = null;
+    let channel: RealtimeChannel | null = null;
     if (!vk.current) vk.current = Math.random().toString(36).slice(2, 12);
     const load = async () => {
       if (stopped) return;
@@ -67,11 +78,15 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
       }
       refreshPending = false;
       inFlight = true;
+      const startedAt = performance.now();
       try {
         const response = await api<View>(`/api/games/${code}?v=${vk.current}`);
         if (stopped) return;
         if (response.error) setErr(response.error);
-        else { syncView(response as View); setErr(""); }
+        else {
+          syncView(response as View, (startedAt + performance.now()) / 2);
+          setErr("");
+        }
       } finally {
         inFlight = false;
         if (refreshPending && !document.hidden && !stopped) {
@@ -81,6 +96,15 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
       }
     };
     loadRef.current = load;
+    const schedulePoll = () => {
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      if (stopped) return;
+      pollTimer = window.setTimeout(() => {
+        pollTimer = null;
+        if (!document.hidden) void load();
+        schedulePoll();
+      }, realtimeReady ? 30_000 : 5_000);
+    };
     const scheduleLoad = () => {
       if (triggerTimer !== null) window.clearTimeout(triggerTimer);
       triggerTimer = window.setTimeout(() => {
@@ -88,52 +112,114 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
         void load();
       }, 60);
     };
+    const client = supabase;
+    const connectRealtime = () => {
+      if (!client || stopped || channel) return;
+      const next = client.channel(`game-room:${code}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "games", filter: `code=eq.${code}` }, scheduleLoad)
+        .on("postgres_changes", { event: "*", schema: "public", table: "chat", filter: `scope=eq.game:${code}` }, scheduleLoad);
+      channel = next;
+      next.subscribe((status) => {
+        if (stopped || channel !== next) return;
+        if (status === "SUBSCRIBED") {
+          realtimeReady = true;
+          retryDelay = 1_000;
+          schedulePoll();
+          void load();
+          return;
+        }
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          realtimeReady = false;
+          channel = null;
+          void client.removeChannel(next);
+          void load();
+          if (retryTimer === null) {
+            const delay = retryDelay;
+            retryDelay = Math.min(retryDelay * 2, 30_000);
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              connectRealtime();
+            }, delay);
+          }
+          schedulePoll();
+        }
+      });
+    };
     const onVisibilityChange = () => {
-      if (!document.hidden) void load();
+      if (!document.hidden) {
+        void load();
+        schedulePoll();
+      }
     };
     void load();
-    const interval = window.setInterval(() => { void load(); }, 10_000);
+    connectRealtime();
+    schedulePoll();
     document.addEventListener("visibilitychange", onVisibilityChange);
-    const channel = supabase?.channel(`game-room:${code}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "games", filter: `code=eq.${code}` }, scheduleLoad)
-      .on("postgres_changes", { event: "*", schema: "public", table: "chat", filter: `scope=eq.game:${code}` }, scheduleLoad);
-    channel?.subscribe();
     return () => {
       stopped = true;
       if (loadRef.current === load) loadRef.current = null;
-      window.clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       if (triggerTimer !== null) window.clearTimeout(triggerTimer);
-      if (channel && supabase) void supabase.removeChannel(channel);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      if (channel && client) void client.removeChannel(channel);
     };
   }, [code, me?.id, syncView]);
+
+  useEffect(() => {
+    if (!view || view.status !== "active" || view.timeBase <= 0) return;
+    const turn = view.fen.trim().split(/\s+/)[1] === "b" ? "b" : "w";
+    const remainingMs = readClock(turn);
+    const timer = window.setTimeout(() => { void loadRef.current?.(); }, Math.max(0, remainingMs) + 50);
+    return () => window.clearTimeout(timer);
+  }, [view, readClock]);
 
   const game = useMemo(() => {
     if (!view) return null;
     try {
       const g = makeGame(view.variant, view.startFen);
-      for (const m of view.moves) g.play({ from: m.from, to: m.to, promo: m.promo, drop: m.drop });
+      for (const move of view.moves) g.play({ from: move.from, to: move.to, promo: move.promo, drop: move.drop });
+      if (pendingMove?.revision === view.revision) {
+        g.play(pendingMove.move);
+      }
       return g;
     } catch { return null; }
-  }, [view?.moves.length, view?.startFen, view?.variant]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [view?.moves.length, view?.revision, view?.startFen, view?.variant, pendingMove]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const act = useCallback(async (action: string, extra: object = {}) => {
+  const act = useCallback(async (action: string, extra: object = {}, expectedRevision?: number) => {
     setBusy(true);
-    const r = await api("/api/games/" + code, { action, ...extra });
-    if (r.error) setErr(r.error); else setErr("");
-    const refresh = loadRef.current;
-    if (refresh) await refresh();
-    else {
-      const v = await api<View>(`/api/games/${code}?v=${vk.current}`);
-      if (!v.error) syncView(v as View);
+    try {
+      const r = await api("/api/games/" + code, {
+        action,
+        ...extra,
+        ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }),
+      });
+      if (r.error) setErr(r.error); else setErr("");
+      const refresh = loadRef.current;
+      if (refresh) await refresh();
+      else {
+        const startedAt = performance.now();
+        const v = await api<View>(`/api/games/${code}?v=${vk.current}`);
+        if (!v.error) syncView(v as View, (startedAt + performance.now()) / 2);
+      }
+      if (r.error) setErr(r.error);
+      return !r.error;
+    } catch {
+      setErr("Sem conexão com a sala. O estado será sincronizado ao reconectar.");
+      return false;
+    } finally {
+      setBusy(false);
     }
-    if (r.error) setErr(r.error);
-    setBusy(false);
-    return !r.error;
   }, [code, syncView]);
-  const onMove = useCallback((m: { from?: string; to: string; promo?: string; drop?: string }) => {
-    void act("move", m);
-  }, [act]);
+  const onMove = useCallback((move: { from?: string; to: string; promo?: string; drop?: string }) => {
+    const snapshot = viewRef.current;
+    if (!snapshot || snapshot.me === null || snapshot.status !== "active" || busy) return;
+    setPendingMove({ revision: snapshot.revision, move });
+    void (async () => {
+      const accepted = await act("move", move, snapshot.revision);
+      if (!accepted) setPendingMove((pending) => pending?.revision === snapshot.revision ? null : pending);
+    })();
+  }, [act, busy]);
 
   if (!ONLINE_ENABLED) return (
     <div className="panel mx-auto max-w-2xl p-6 text-center">
@@ -151,7 +237,7 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
   const bottom = orientation, top = bottom === "w" ? "b" : "w";
   const pl = (c: "w" | "b") => (c === "w" ? view.white : view.black);
   const label = (c: "w" | "b") => <>{c === "w" ? "♔" : "♚"} {pl(c)?.name ?? "aguardando…"} {pl(c) && <span className="opacity-60">({pl(c)!.elo})</span>}</>;
-  const canMove = view.status === "active" && view.me === turn && !busy;
+  const canMove = view.status === "active" && view.me === turn && !busy && !pendingMove;
   const link = typeof window !== "undefined" ? `${location.origin}${withPublicBasePath(multiplayerRoomHref(code))}` : "";
 
   if (view.status === "waiting") {
@@ -188,6 +274,7 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
   );
 
   const finished = view.status === "finished";
+  const displayedPly = view.moves.length + (pendingMove?.revision === view.revision ? 1 : 0);
   return (
     <div className="mx-auto max-w-6xl">
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -202,7 +289,7 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
       </div>
       <GamePanel
         game={game}
-        version={view.moves.length}
+        version={displayedPly}
         orientation={orientation}
         canMove={canMove}
         onMove={onMove}

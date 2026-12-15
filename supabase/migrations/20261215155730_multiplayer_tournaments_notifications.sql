@@ -28,23 +28,38 @@ create index if not exists notifications_unread_idx
   on public.notifications (recipient_id, id desc)
   where read_at is null;
 
-alter table public.tournament_players
-  add constraint tournament_players_tournament_fk
-    foreign key (tid) references public.tournaments(id) on delete cascade,
-  add constraint tournament_players_player_fk
-    foreign key (player_id) references public.players(id) on delete cascade;
-
-alter table public.tournament_matches
-  add constraint tournament_matches_tournament_fk
-    foreign key (tid) references public.tournaments(id) on delete cascade,
-  add constraint tournament_matches_game_code_fk
-    foreign key (game_code) references public.games(code) on delete set null;
-
-alter table public.games
-  add constraint games_tournament_fk
-    foreign key (tournament_id) references public.tournaments(id) on delete restrict;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.tournament_players'::regclass and conname = 'tournament_players_tournament_fk') then
+    alter table public.tournament_players
+      add constraint tournament_players_tournament_fk
+      foreign key (tid) references public.tournaments(id) on delete cascade;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.tournament_players'::regclass and conname = 'tournament_players_player_fk') then
+    alter table public.tournament_players
+      add constraint tournament_players_player_fk
+      foreign key (player_id) references public.players(id) on delete cascade;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.tournament_matches'::regclass and conname = 'tournament_matches_tournament_fk') then
+    alter table public.tournament_matches
+      add constraint tournament_matches_tournament_fk
+      foreign key (tid) references public.tournaments(id) on delete cascade;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.tournament_matches'::regclass and conname = 'tournament_matches_game_code_fk') then
+    alter table public.tournament_matches
+      add constraint tournament_matches_game_code_fk
+      foreign key (game_code) references public.games(code) on delete set null;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.games'::regclass and conname = 'games_tournament_fk') then
+    alter table public.games
+      add constraint games_tournament_fk
+      foreign key (tournament_id) references public.tournaments(id) on delete restrict;
+  end if;
+end;
+$$;
 
 alter table public.notifications enable row level security;
+drop policy if exists notifications_recipient_read on public.notifications;
 create policy notifications_recipient_read on public.notifications
   for select to authenticated
   using (recipient_id = public.current_player_id());
@@ -54,7 +69,16 @@ grant select on public.notifications to authenticated;
 grant all on public.notifications to service_role;
 grant usage, select on sequence public.notifications_id_seq to service_role;
 
-alter publication supabase_realtime add table public.notifications;
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'notifications'
+  ) then
+    execute 'alter publication supabase_realtime add table public.notifications';
+  end if;
+end;
+$$;
 
 -- Database triggers keep social/game notifications atomic with the event that
 -- caused them, regardless of whether the caller is Node or an Edge Function.
@@ -105,6 +129,7 @@ begin
 end;
 $$;
 
+drop trigger if exists friends_notify_events on public.friends;
 create trigger friends_notify_events
   after insert or update of status on public.friends
   for each row execute function public.notify_friend_event();
@@ -134,6 +159,7 @@ begin
 end;
 $$;
 
+drop trigger if exists games_notify_invite on public.games;
 create trigger games_notify_invite
   after insert on public.games
   for each row execute function public.notify_game_invite();
@@ -174,6 +200,7 @@ begin
 end;
 $$;
 
+drop trigger if exists games_notify_join on public.games;
 create trigger games_notify_join
   after update of status on public.games
   for each row execute function public.notify_game_join();
@@ -315,6 +342,8 @@ begin
   delete from public.viewers v
   using public.games g
   where g.tournament_id = p_tid and v.code = g.code;
+  delete from public.notifications
+  where href = '/tournaments/0/?id=' || p_tid::text;
   delete from public.tournament_matches where tid = p_tid;
   delete from public.games where tournament_id = p_tid;
   delete from public.tournament_players where tid = p_tid;
@@ -355,8 +384,10 @@ begin
   for update;
   if not found or v_tournament.status not in ('open', 'running')
      or v_tournament.round <> p_expected_round
-     or p_pairs is null or jsonb_typeof(p_pairs) <> 'array'
-     or jsonb_array_length(p_pairs) = 0 then
+     or p_pairs is null or jsonb_typeof(p_pairs) <> 'array' then
+    return false;
+  end if;
+  if jsonb_array_length(p_pairs) = 0 then
     return false;
   end if;
 
@@ -695,6 +726,8 @@ begin
 
   update public.games
   set status = 'finished', result = p_result, reason = coalesce(p_reason, ''),
+      white_ms = case when coalesce(p_reason, '') like 'Tempo esgotado%' and p_result = '0-1' then 0 else white_ms end,
+      black_ms = case when coalesce(p_reason, '') like 'Tempo esgotado%' and p_result = '1-0' then 0 else black_ms end,
       draw_offer = null, revision = revision + 1
   where id = p_game_id and status = 'active' and revision = p_expected_revision
   returning * into v_game;

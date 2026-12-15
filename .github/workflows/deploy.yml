@@ -56,8 +56,8 @@ jobs:
       - name: Type-check
         run: npm run typecheck
 
-      - name: Auth, game-security, and API CORS tests
-        run: npm run test:auth && npm run test:security && npm run test:api-cors
+      - name: Auth, game-security, lifecycle, tournaments, and API CORS tests
+        run: npm run test:auth && npm run test:security && npm run test:game-lifecycle && npm run test:recovery-tournaments && npm run test:api-cors
 
       - name: Build Supabase Edge Function bundles
         run: |

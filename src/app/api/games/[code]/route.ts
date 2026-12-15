@@ -24,7 +24,7 @@ export async function POST(req: Request, { params }: Ctx) {
   const code = raw.toUpperCase();
   const me = await currentPlayer();
   if (!me) return json({ error: "Entre com uma conta para jogar online." }, 401);
-  let b: { action?: string; from?: string; to?: string; promo?: string; drop?: string; text?: string };
+  let b: { action?: string; from?: string; to?: string; promo?: string; drop?: string; text?: string; expected_revision?: number };
   try {
     b = await req.json();
   } catch {
@@ -87,12 +87,21 @@ export async function POST(req: Request, { params }: Ctx) {
     const clocks = remaining(row);
     const timeoutResult = clocks.w <= 0 ? "0-1" : clocks.b <= 0 ? "1-0" : null;
     if (timeoutResult) {
-      await finishGame(row, timeoutResult, clocks.w <= 0 ? "Tempo esgotado (Brancas)" : "Tempo esgotado (Pretas)");
+      const finished = await finishGame(row, timeoutResult, clocks.w <= 0 ? "Tempo esgotado (Brancas)" : "Tempo esgotado (Pretas)");
+      if (finished.status !== "finished" || finished.result !== timeoutResult || !finished.reason.startsWith("Tempo esgotado")) {
+        return json({ error: "A posição mudou; atualize o estado." }, 409);
+      }
       return json({ error: "A partida terminou por tempo; atualize o estado." }, 409);
     }
   }
 
   if (act === "move") {
+    if (b.expected_revision !== undefined && !Number.isSafeInteger(b.expected_revision)) {
+      return json({ error: "Revisão inválida." }, 400);
+    }
+    if (b.expected_revision !== undefined && b.expected_revision !== row.revision) {
+      return json({ error: "A posição mudou; atualize antes de jogar." }, 409);
+    }
     if (!b.to || typeof b.to !== "string" || !/^[a-p]\d{1,2}$/.test(b.to)) return json({ error: "Lance inválido." }, 400);
     const r = await applyServerMove(row, color, { from: b.from, to: b.to, promo: b.promo, drop: b.drop });
     if ("error" in r && r.error) return json({ error: r.error }, 400);

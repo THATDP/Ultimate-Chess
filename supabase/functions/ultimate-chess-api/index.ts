@@ -4,7 +4,7 @@ import { canAccessGame, newGameCode } from "../../../src/lib/game-access.ts";
 import { makeGame } from "../../../src/lib/game.ts";
 import { configFor, variantTitle } from "../../../src/lib/variants.ts";
 import { planTournamentRound } from "../../../src/lib/tournament-pairings.ts";
-import { isUnjoinedRoomExpired, WAITING_ROOM_TTL_MS } from "../../../src/lib/game-lifecycle.ts";
+import { advanceClock, isUnjoinedRoomExpired, remainingClock, WAITING_ROOM_TTL_MS } from "../../../src/lib/game-lifecycle.ts";
 
 type MoveRec = { san: string; from?: string; to: string; promo?: string; drop?: string; fen: string };
 type PlayerRow = {
@@ -114,14 +114,14 @@ async function expireUnjoinedGames() {
 }
 
 function remaining(row: GameRow, now = Date.now()) {
-  let w = row.white_ms;
-  let b = row.black_ms;
-  if (row.time_base > 0 && row.status === "active" && row.moves.length >= 2) {
-    const elapsed = now - row.last_move_at;
-    if (row.fen.split(/\s+/)[1] === "b") b -= elapsed;
-    else w -= elapsed;
-  }
-  return { w, b };
+  return remainingClock({
+    status: row.status,
+    timeBase: row.time_base,
+    fen: row.fen,
+    whiteMs: row.white_ms,
+    blackMs: row.black_ms,
+    lastMoveAt: row.last_move_at,
+  }, now);
 }
 
 async function finishGame(row: GameRow, result: string, reason: string): Promise<GameRow> {
@@ -141,6 +141,8 @@ async function finishGame(row: GameRow, result: string, reason: string): Promise
     status: "finished",
     result,
     reason,
+    ...(reason.startsWith("Tempo esgotado") && result === "0-1" ? { white_ms: 0 } : {}),
+    ...(reason.startsWith("Tempo esgotado") && result === "1-0" ? { black_ms: 0 } : {}),
     draw_offer: null,
     revision: row.revision + 1,
   };
@@ -224,25 +226,25 @@ async function applyServerMove(row: GameRow, color: "w" | "b", move: { from?: st
   const game = makeGame(row.variant, row.start_fen);
   for (const previous of row.moves) game.play({ from: previous.from, to: previous.to, promo: previous.promo, drop: previous.drop });
   if (game.turn() !== color) return { error: "Não é a sua vez." };
-  const played = game.play(move);
-  if (!played) return { error: "Lance ilegal." };
 
   const now = Date.now();
-  let whiteMs = row.white_ms;
-  let blackMs = row.black_ms;
-  if (row.time_base > 0) {
-    if (row.moves.length >= 2) {
-      const elapsed = now - row.last_move_at;
-      if (color === "w") whiteMs -= elapsed;
-      else blackMs -= elapsed;
-      if ((color === "w" ? whiteMs : blackMs) <= 0) {
-        const finished = await finishGame(row, color === "w" ? "0-1" : "1-0", "Tempo esgotado");
-        return { game: finished, timeout: true };
-      }
-    }
-    if (color === "w") whiteMs += row.inc;
-    else blackMs += row.inc;
+  const clock = advanceClock({
+    timeBase: row.time_base,
+    incrementMs: row.inc,
+    whiteMs: row.white_ms,
+    blackMs: row.black_ms,
+    lastMoveAt: row.last_move_at,
+  }, color, now);
+  if (clock.timedOut) {
+    const timeoutResult = color === "w" ? "0-1" : "1-0";
+    const finished = await finishGame(row, timeoutResult, "Tempo esgotado");
+    return finished.status === "finished" && finished.result === timeoutResult && finished.reason.startsWith("Tempo esgotado")
+      ? { game: finished, timeout: true }
+      : { error: "A posição mudou; atualize antes de jogar." };
   }
+  const played = game.play(move);
+  if (!played) return { error: "Lance ilegal." };
+  const { whiteMs, blackMs } = clock;
 
   const moveRecord: MoveRec = {
     san: played.san,
@@ -309,11 +311,12 @@ async function gamesList(req: Request, me: PlayerRow | null) {
   const db = database();
   const url = new URL(req.url);
   const view = url.searchParams.get("view") || "public";
+  await expireUnjoinedGames();
   const columns = "id,code,variant,status,result,reason,moves,time_base,inc,rated,created_at,tournament_id,white_id,black_id,creator_id,invitee_id";
   if (view === "mine") {
     if (!me) return json({ games: [] });
     const rows = unwrap(await db.from("games").select(columns)
-      .or(`white_id.eq.${me.id},black_id.eq.${me.id},creator_id.eq.${me.id}`)
+      .or(`white_id.eq.${me.id},black_id.eq.${me.id},creator_id.eq.${me.id},invitee_id.eq.${me.id}`)
       .order("id", { ascending: false }).limit(40)) as GameListRow[] | null;
     return json({ games: await briefGames(rows ?? []) });
   }
@@ -380,7 +383,7 @@ async function gameRoute(req: Request, code: string, me: PlayerRow | null) {
   }
   if (req.method !== "POST") return json({ error: "Método não permitido." }, 405);
   if (!me) return json({ error: "Entre com uma conta para jogar online." }, 401);
-  const body = await req.json().catch(() => null) as { action?: string; from?: string; to?: string; promo?: string; drop?: string; text?: string } | null;
+  const body = await req.json().catch(() => null) as { action?: string; from?: string; to?: string; promo?: string; drop?: string; text?: string; expected_revision?: number } | null;
   if (!body) return json({ error: "JSON inválido" }, 400);
   const row = unwrap(await db.from("games").select("*").eq("code", normalizedCode).maybeSingle()) as GameRow | null;
   if (!row) return json({ error: "Partida não encontrada." }, 404);
@@ -436,12 +439,21 @@ async function gameRoute(req: Request, code: string, me: PlayerRow | null) {
     const clocks = remaining(row);
     const timeoutResult = clocks.w <= 0 ? "0-1" : clocks.b <= 0 ? "1-0" : null;
     if (timeoutResult) {
-      await finishGame(row, timeoutResult, clocks.w <= 0 ? "Tempo esgotado (Brancas)" : "Tempo esgotado (Pretas)");
+      const finished = await finishGame(row, timeoutResult, clocks.w <= 0 ? "Tempo esgotado (Brancas)" : "Tempo esgotado (Pretas)");
+      if (finished.status !== "finished" || finished.result !== timeoutResult || !finished.reason.startsWith("Tempo esgotado")) {
+        return json({ error: "A posição mudou; atualize o estado." }, 409);
+      }
       return json({ error: "A partida terminou por tempo; atualize o estado." }, 409);
     }
   }
 
   if (body.action === "move") {
+    if (body.expected_revision !== undefined && !Number.isSafeInteger(body.expected_revision)) {
+      return json({ error: "Revisão inválida." }, 400);
+    }
+    if (body.expected_revision !== undefined && body.expected_revision !== row.revision) {
+      return json({ error: "A posição mudou; atualize antes de jogar." }, 409);
+    }
     if (!body.to || typeof body.to !== "string" || !/^[a-p]\d{1,2}$/.test(body.to)) return json({ error: "Lance inválido." }, 400);
     const result = await applyServerMove(row, color, { from: body.from, to: body.to, promo: body.promo, drop: body.drop });
     return "error" in result && result.error ? json({ error: result.error }, 400) : json({ ok: true });

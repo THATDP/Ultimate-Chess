@@ -2,7 +2,7 @@ import { db } from "@/db";
 import { games, players, friends } from "@/db/schema";
 import { eq, and, desc, or, inArray } from "drizzle-orm";
 import { currentPlayer, json } from "@/lib/server/auth";
-import { newCode, validVariant, startFenFor } from "@/lib/server/gamesvc";
+import { expireWaitingRooms, newCode, validVariant, startFenFor } from "@/lib/server/gamesvc";
 import { variantTitle } from "@/lib/variants";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +32,7 @@ async function briefGames(rows: GameListRow[]) {
 export async function GET(req: Request) {
   const me = await currentPlayer();
   const view = new URL(req.url).searchParams.get("view") || "public";
+  await expireWaitingRooms();
   const columns = {
     code: games.code, variant: games.variant, status: games.status, result: games.result, reason: games.reason,
     moves: games.moves, timeBase: games.timeBase, inc: games.inc, rated: games.rated, createdAt: games.createdAt,
@@ -41,7 +42,7 @@ export async function GET(req: Request) {
   if (view === "mine") {
     if (!me) return json({ games: [] });
     const rows = await db.select(columns).from(games)
-      .where(or(eq(games.whiteId, me.id), eq(games.blackId, me.id), eq(games.creatorId, me.id)))
+      .where(or(eq(games.whiteId, me.id), eq(games.blackId, me.id), eq(games.creatorId, me.id), eq(games.inviteeId, me.id)))
       .orderBy(desc(games.id)).limit(40);
     return json({ games: await briefGames(rows) });
   }

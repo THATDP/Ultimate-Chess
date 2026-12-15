@@ -4,7 +4,7 @@ import { eq, and, desc, gt, inArray, sql } from "drizzle-orm";
 import { canAccessGame, newGameCode } from "@/lib/game-access";
 import { makeGame } from "@/lib/game";
 import { configFor } from "@/lib/variants";
-import { isUnjoinedRoomExpired } from "@/lib/game-lifecycle";
+import { advanceClock, isUnjoinedRoomExpired, remainingClock } from "@/lib/game-lifecycle";
 
 export type GameRow = typeof games.$inferSelect;
 
@@ -37,14 +37,14 @@ export function startFenFor(variant: string): string {
 }
 
 export function remaining(row: GameRow, now = Date.now()) {
-  let w = row.whiteMs;
-  let b = row.blackMs;
-  if (row.timeBase > 0 && row.status === "active" && row.moves.length >= 2) {
-    const el = now - row.lastMoveAt;
-    if (row.fen.split(" ")[1] === "b" || row.fen.split(/\s+/)[1] === "b") b -= el;
-    else w -= el;
-  }
-  return { w, b };
+  return remainingClock({
+    status: row.status,
+    timeBase: row.timeBase,
+    fen: row.fen,
+    whiteMs: row.whiteMs,
+    blackMs: row.blackMs,
+    lastMoveAt: row.lastMoveAt,
+  }, now);
 }
 
 export async function finishGame(row: GameRow, result: string, reason: string): Promise<GameRow> {
@@ -67,6 +67,8 @@ export async function finishGame(row: GameRow, result: string, reason: string): 
     status: "finished",
     result,
     reason,
+    ...(reason.startsWith("Tempo esgotado") && result === "0-1" ? { whiteMs: 0 } : {}),
+    ...(reason.startsWith("Tempo esgotado") && result === "1-0" ? { blackMs: 0 } : {}),
     drawOffer: null,
     revision: row.revision + 1,
   };
@@ -152,24 +154,24 @@ export async function viewGame(code: string, meId: number | null, vkey: string) 
 export async function applyServerMove(row: GameRow, color: "w" | "b", mv: { from?: string; to: string; promo?: string; drop?: string }) {
   const g = rebuild(row);
   if (g.turn() !== color) return { error: "Não é a sua vez." };
+  const now = Date.now();
+  const clock = advanceClock({
+    timeBase: row.timeBase,
+    incrementMs: row.inc,
+    whiteMs: row.whiteMs,
+    blackMs: row.blackMs,
+    lastMoveAt: row.lastMoveAt,
+  }, color, now);
+  if (clock.timedOut) {
+    const timeoutResult = color === "w" ? "0-1" : "1-0";
+    const f = await finishGame(row, timeoutResult, "Tempo esgotado");
+    return f.status === "finished" && f.result === timeoutResult && f.reason.startsWith("Tempo esgotado")
+      ? { game: f, timeout: true }
+      : { error: "A posição mudou; atualize antes de jogar." };
+  }
   const played = g.play(mv);
   if (!played) return { error: "Lance ilegal." };
-  const now = Date.now();
-  let whiteMs = row.whiteMs;
-  let blackMs = row.blackMs;
-  if (row.timeBase > 0) {
-    if (row.moves.length >= 2) {
-      const el = now - row.lastMoveAt;
-      if (color === "w") whiteMs = whiteMs - el;
-      else blackMs = blackMs - el;
-      if ((color === "w" ? whiteMs : blackMs) <= 0) {
-        const f = await finishGame(row, color === "w" ? "0-1" : "1-0", "Tempo esgotado");
-        return { game: f, timeout: true };
-      }
-    }
-    if (color === "w") whiteMs += row.inc;
-    else blackMs += row.inc;
-  }
+  const { whiteMs, blackMs } = clock;
   const rec: MoveRec = { san: played.san, from: played.from, to: played.to, promo: played.promo, drop: played.drop, fen: g.fen() };
   const moves = [...row.moves, rec];
   const state = g.status();
