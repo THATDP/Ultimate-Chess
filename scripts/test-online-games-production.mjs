@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
+import { chromium } from "playwright";
 
 const deploymentSource = readFileSync(new URL("../src/lib/deployment.ts", import.meta.url), "utf8");
 function publicConstant(name) {
@@ -12,6 +13,7 @@ function publicConstant(name) {
 const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || publicConstant("PAGES_SUPABASE_URL")).replace(/\/$/, "");
 const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || publicConstant("PAGES_SUPABASE_PUBLISHABLE_KEY");
 const origin = "https://thatdp.github.io";
+const siteBaseUrl = (process.env.ONLINE_E2E_SITE_URL || `${origin}/Ultimate-Chess`).replace(/\/+$/, "");
 if (process.env.ALLOW_PRODUCTION_E2E !== "true") {
   console.error("Refusing to create disposable users or games in production. Set ALLOW_PRODUCTION_E2E=true only for an explicitly approved production test.");
   process.exit(2);
@@ -152,6 +154,134 @@ async function room(actor, code) {
   return apiGet(`/api/games/${encodeURIComponent(code)}?v=online-e2e`, actor);
 }
 
+function roomUrl(code) {
+  return `${siteBaseUrl}/multiplayer/room/?code=${encodeURIComponent(code)}`;
+}
+
+async function loginInBrowser(page, side) {
+  await page.goto(`${siteBaseUrl}/community/`, { waitUntil: "domcontentloaded" });
+  await page.getByLabel("Username").fill(usernames[side]);
+  await page.getByLabel("Senha").fill(passwords[side]);
+  await page.locator("form").getByRole("button", { name: "Entrar", exact: true }).click();
+  await page.locator("#auth-username").waitFor({ state: "detached", timeout: 20_000 });
+  await page.locator(".tab").filter({ hasText: "Amigos" }).click();
+  await page.getByPlaceholder("Nome exato do jogador").waitFor({ state: "visible", timeout: 20_000 });
+}
+
+async function waitForBoard(page) {
+  await page.waitForFunction(() => document.querySelectorAll("[data-sq]").length === 64, null, { timeout: 20_000 });
+}
+
+async function browserBoard(page) {
+  return page.locator("[data-sq]").evaluateAll((cells) => cells.map((cell) => {
+    const piece = cell.querySelector("[role='img'], img[alt]");
+    const label = piece?.getAttribute("aria-label") ?? piece?.getAttribute("alt") ?? "";
+    return [cell.getAttribute("data-sq"), label];
+  }).sort(([left], [right]) => left.localeCompare(right)));
+}
+
+async function assertNoVisibleUiErrors(page, label) {
+  const alerts = page.getByRole("alert");
+  const messages = [];
+  for (let index = 0; index < await alerts.count(); index++) {
+    const alert = alerts.nth(index);
+    if (await alert.isVisible()) messages.push((await alert.innerText()).trim());
+  }
+  assert.deepEqual(messages, [], `${label} has no visible server or UI alerts`);
+}
+
+async function waitForBrowserMove(page, from, to, pieceLabel) {
+  await page.waitForFunction(({ source, target, label }) => {
+    const pieceLabels = (square) => {
+      const cell = document.querySelector(`[data-sq="${square}"]`);
+      if (!cell) return [];
+      return Array.from(cell.querySelectorAll("[role='img'], img[alt]"))
+        .map((piece) => piece.getAttribute("aria-label") ?? piece.getAttribute("alt") ?? "")
+        .filter(Boolean);
+    };
+    return pieceLabels(source).length === 0 && pieceLabels(target).includes(label);
+  }, { source: from, target: to, label: pieceLabel }, { timeout: 20_000 });
+}
+
+async function playBrowserMove(page, from, to, pieceLabel) {
+  await page.locator(`[data-sq="${from}"]`).click();
+  await page.locator(`[data-sq="${to}"]`).click();
+  await waitForBrowserMove(page, from, to, pieceLabel);
+}
+
+async function openBrowserSessions() {
+  const browser = await chromium.launch({ headless: true, args: ["--disable-dev-shm-usage"] });
+  const contexts = {};
+  const pages = {};
+  const pageErrors = { a: [], b: [] };
+  try {
+    for (const side of ["a", "b"]) {
+      contexts[side] = await browser.newContext({ viewport: { width: 1365, height: 950 } });
+      pages[side] = await contexts[side].newPage();
+      pages[side].on("pageerror", (error) => pageErrors[side].push(error.message));
+    }
+    await Promise.all([loginInBrowser(pages.a, "a"), loginInBrowser(pages.b, "b")]);
+    return {
+      browser,
+      contexts,
+      pages,
+      pageErrors,
+      async close() {
+        await browser.close();
+      },
+    };
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+}
+
+async function createAndJoinFromBrowser(browserSession) {
+  const { pages } = browserSession;
+  await pages.a.getByRole("button", { name: /Desafiar/ }).click();
+  await pages.a.waitForURL((url) => url.pathname.includes("/multiplayer/room/") && url.searchParams.has("code"), { timeout: 20_000 });
+  const code = new URL(pages.a.url()).searchParams.get("code")?.toUpperCase() ?? "";
+  assert.match(code, /^[A-F0-9]{32}$/, "A created a 128-bit invite from the published multiplayer UI");
+  gameCodes.add(code);
+  activeGameCode = code;
+
+  await pages.a.getByText(/Aguardando adversário/).waitFor({ state: "visible", timeout: 20_000 });
+  const inviteText = pages.b.getByText(/te desafiou:/);
+  await inviteText.waitFor({ state: "visible", timeout: 20_000 });
+  const inviteState = await waitUntil("friend invite delivered to B", () => apiGet("/api/social", sessions.b),
+    (data) => Array.isArray(data.invites) && data.invites.some((invite) => invite.code === code));
+  assert.equal(inviteState.invites.find((invite) => invite.code === code)?.from, usernames.a, "B received A's invite");
+
+  const [waitingA, waitingB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
+  assert.equal(waitingA.code, waitingB.code, "both users opened the same waiting game");
+  assert.equal(waitingA.status, "waiting");
+  assert.equal(waitingB.status, "waiting");
+  assert.equal(waitingA.me === "w" || waitingA.me === "b", true, "A owns one seat before B joins");
+  assert.equal(waitingB.me, null, "B is not a player until accepting the invite");
+  assert.equal(waitingA.inviteeId, profiles.b.id, "invite is addressed to B");
+
+  await pages.b.getByRole("link", { name: "Aceitar", exact: true }).click();
+  await pages.b.waitForURL((url) => url.pathname.includes("/multiplayer/room/") && url.searchParams.get("code") === code, { timeout: 20_000 });
+  await pages.b.getByRole("button", { name: "Entrar na partida", exact: true }).click();
+  await Promise.all([waitForBoard(pages.a), waitForBoard(pages.b)]);
+
+  const [activeA, activeB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
+  assert.equal(activeA.status, "active");
+  assert.equal(activeB.status, "active");
+  assert.equal(activeA.code, activeB.code, "A and B joined the same room");
+  assert.equal(activeA.white.id, activeA.me === "w" ? profiles.a.id : profiles.b.id);
+  assert.equal(activeA.black.id, activeA.me === "b" ? profiles.a.id : profiles.b.id);
+  assert.equal(activeB.me, activeA.me === "w" ? "b" : "w");
+  assert.deepEqual(await browserBoard(pages.a), await browserBoard(pages.b), "both browser clients render the same initial board");
+  assert.equal(new URL(pages.a.url()).searchParams.get("code"), code);
+  assert.equal(new URL(pages.b.url()).searchParams.get("code"), code);
+  await Promise.all([assertNoVisibleUiErrors(pages.a, "A's room"), assertNoVisibleUiErrors(pages.b, "B's room")]);
+
+  const whiteSide = activeA.me === "w" ? "a" : "b";
+  const blackSide = whiteSide === "a" ? "b" : "a";
+  return { code, activeA, activeB, whiteSide, blackSide };
+}
+
 function movesFromRealtimeRow(row) {
   if (Array.isArray(row?.moves)) return row.moves;
   if (typeof row?.moves === "string") {
@@ -267,29 +397,6 @@ async function playAndVerify({ actor, recipient, receiverWatcher, code, move, pl
   return { senderView, recipientView };
 }
 
-async function createFriendChallengeWithAWhite() {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const { data } = await apiPost("/api/social", {
-      action: "challenge",
-      friendId: profiles.b.id,
-      variant: "standard",
-      minutes: 0,
-      inc: 0,
-    }, sessions.a);
-    assert.ok(typeof data.code === "string" && /^[A-F0-9]{32}$/.test(data.code), "friend challenge generated a 128-bit room code");
-    gameCodes.add(data.code);
-    activeGameCode = data.code;
-    const view = await room(sessions.a, data.code);
-    if (view.me === "w") return data.code;
-
-    // The UI randomly assigns colors; delete only this test-created waiting room before retrying.
-    const cancel = await apiPost(`/api/games/${data.code}`, { action: "cancel" }, sessions.a);
-    assert.equal(cancel.data.ok, true, "test challenge with the wrong initial color was cancelled");
-    activeGameCode = null;
-  }
-  assert.fail("Could not obtain a test invite where user A is White after 10 random color assignments");
-}
-
 async function cleanupGame() {
   if (!activeGameCode || !sessions.a) return;
   try {
@@ -307,6 +414,7 @@ async function cleanupGame() {
 }
 
 async function main() {
+  let browserSession = null;
   try {
     failedPhase = "create two real Supabase Auth accounts";
     await registerUsers();
@@ -324,124 +432,143 @@ async function main() {
     await waitUntil("accepted friendship visible to A", () => apiGet("/api/social", sessions.a),
       (data) => Array.isArray(data.friends) && data.friends.some((item) => item.player?.id === profiles.b.id && item.status === "friend"));
 
-    failedPhase = "create friend invite and deliver it to B";
-    const code = await createFriendChallengeWithAWhite();
-    const inviteState = await waitUntil("friend game invite", () => apiGet("/api/social", sessions.b),
-      (data) => Array.isArray(data.invites) && data.invites.some((invite) => invite.code === code));
-    assert.equal(inviteState.invites.find((invite) => invite.code === code)?.from, usernames.a, "B sees the invite from A");
-    const waitingA = await room(sessions.a, code);
-    const waitingB = await room(sessions.b, code);
-    assert.equal(waitingA.code, waitingB.code, "both users opened the same waiting game");
-    assert.equal(waitingA.status, "waiting");
-    assert.equal(waitingB.status, "waiting");
-    assert.equal(waitingA.me, "w", "A owns the White seat before B joins");
-    assert.equal(waitingB.me, null, "B is not a player until accepting the room");
-    assert.equal(waitingA.inviteeId, profiles.b.id, "invite is addressed to B");
-
-    failedPhase = "B accepts and both join the same persisted room";
-    const join = await apiPost(`/api/games/${code}`, { action: "join" }, sessions.b);
-    assert.equal(join.data.joined, true, "B joined the waiting room");
-    const [activeA, activeB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
-    assert.equal(activeA.status, "active");
-    assert.equal(activeB.status, "active");
-    assert.equal(activeA.code, activeB.code, "A and B share one room code");
-    assert.equal(activeA.me, "w");
-    assert.equal(activeB.me, "b");
-    assert.equal(activeA.white.id, profiles.a.id);
-    assert.equal(activeA.black.id, profiles.b.id);
+    failedPhase = "log in as A and B in separate browser contexts";
+    browserSession = await openBrowserSessions();
+    failedPhase = "A creates a friend challenge, B accepts it in the published UI, and both join";
+    const { code, activeA, activeB, whiteSide, blackSide } = await createAndJoinFromBrowser(browserSession);
     assert.deepEqual(activeA.moves, activeB.moves);
 
-    failedPhase = "verify turn enforcement and reject a legal-shaped out-of-turn request";
-    const firstWatcherB = await newRealtimeWatcher("b", code, "before-first-move");
+    failedPhase = "verify authenticated Realtime delivery and reject an out-of-turn move";
+    const blackWatcher = await newRealtimeWatcher(blackSide, code, "before-first-move");
     const first = await playAndVerify({
-      actor: sessions.a,
-      recipient: sessions.b,
-      receiverWatcher: firstWatcherB,
+      actor: sessions[whiteSide],
+      recipient: sessions[blackSide],
+      receiverWatcher: blackWatcher,
       code,
       move: { from: "e2", to: "e4" },
       ply: 1,
     });
-    assert.equal(first.senderView.fen.split(/\s+/)[1], "b", "turn changes to Black after A's move");
+    assert.equal(first.senderView.fen.split(/\s+/)[1], "b", "turn changes to Black after White's move");
     const outOfTurn = await callFunction("ultimate-chess-api", `/api/games/${code}`, {
-      method: "POST", body: { action: "move", from: "e7", to: "e5" }, token: sessions.a.access_token,
+      method: "POST", body: { action: "move", from: "e7", to: "e5" }, token: sessions[whiteSide].access_token,
     });
-    assert.equal(outOfTurn.response.status, 400, "A's second move is rejected while B owns the turn");
+    assert.equal(outOfTurn.response.status, 400, "White's next move is rejected while Black owns the turn");
     assert.match(outOfTurn.payload?.error ?? "", /N[aã]o [eé] a sua vez/i, "server reports a turn violation instead of accepting it");
-    const afterRejectedTurn = await room(sessions.b, code);
+    const afterRejectedTurn = await room(sessions[blackSide], code);
     assert.equal(afterRejectedTurn.moves.length, 1, "rejected move did not alter the persisted game");
 
-    failedPhase = "B replies and A receives the persisted move over Realtime";
-    const firstWatcherA = await newRealtimeWatcher("a", code, "before-second-move");
+    failedPhase = "Black replies and White receives the persisted move over Realtime";
+    const whiteWatcher = await newRealtimeWatcher(whiteSide, code, "before-second-move");
     const second = await playAndVerify({
-      actor: sessions.b,
-      recipient: sessions.a,
-      receiverWatcher: firstWatcherA,
+      actor: sessions[blackSide],
+      recipient: sessions[whiteSide],
+      receiverWatcher: whiteWatcher,
       code,
       move: { from: "e7", to: "e5" },
       ply: 2,
     });
-    assert.equal(second.senderView.fen.split(/\s+/)[1], "w", "turn changes back to White after B's move");
-    await firstWatcherA.close();
-    await firstWatcherB.close();
+    assert.equal(second.senderView.fen.split(/\s+/)[1], "w", "turn changes back to White after Black's move");
+    await whiteWatcher.close();
+    await blackWatcher.close();
 
-    failedPhase = "reload both Supabase clients and recover the persisted game";
-    await Promise.all([reloadSession("a"), reloadSession("b")]);
+    failedPhase = "refresh both browser pages and restore their authenticated sessions and game";
+    await Promise.all([
+      reloadSession("a"),
+      reloadSession("b"),
+      browserSession.pages.a.reload(),
+      browserSession.pages.b.reload(),
+    ]);
+    await Promise.all([waitForBoard(browserSession.pages.a), waitForBoard(browserSession.pages.b)]);
     const [reloadedA, reloadedB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
     assert.equal(reloadedA.status, "active");
-    assert.equal(reloadedA.fen, reloadedB.fen, "reload restores the same board for both users");
-    assert.deepEqual(reloadedA.moves, reloadedB.moves, "reload restores the same move history");
+    assert.equal(reloadedA.fen, reloadedB.fen, "refresh restores the same board for both users");
+    assert.deepEqual(reloadedA.moves, reloadedB.moves, "refresh restores the same move history");
     assert.equal(reloadedA.moves.length, 2);
+    assert.deepEqual(await browserBoard(browserSession.pages.a), await browserBoard(browserSession.pages.b), "refreshed browsers render the same board");
+    await Promise.all([
+      assertNoVisibleUiErrors(browserSession.pages.a, "A after refresh"),
+      assertNoVisibleUiErrors(browserSession.pages.b, "B after refresh"),
+    ]);
 
-    failedPhase = "reconnect Realtime, continue the game, and resync after a player disconnects";
-    const reconnectWatcherB = await newRealtimeWatcher("b", code, "after-reload");
-    const reconnectWatcherA = await newRealtimeWatcher("a", code, "after-reload");
+    failedPhase = "reconnect Realtime after disconnect and continue on the same persisted game";
+    const reconnectBlackWatcher = await newRealtimeWatcher(blackSide, code, "after-reload");
+    const reconnectWhiteWatcher = await newRealtimeWatcher(whiteSide, code, "after-reload");
     const third = await playAndVerify({
-      actor: sessions.a,
-      recipient: sessions.b,
-      receiverWatcher: reconnectWatcherB,
+      actor: sessions[whiteSide],
+      recipient: sessions[blackSide],
+      receiverWatcher: reconnectBlackWatcher,
       code,
       move: { from: "g1", to: "f3" },
       ply: 3,
     });
     assert.equal(third.senderView.fen.split(/\s+/)[1], "b");
-    await reconnectWatcherB.close(); // B deliberately drops the Realtime channel.
+    await reconnectBlackWatcher.close(); // Black deliberately drops its Realtime channel.
     await new Promise((resolve) => setTimeout(resolve, 500));
     const fourth = await playAndVerify({
-      actor: sessions.b,
-      recipient: sessions.a,
-      receiverWatcher: reconnectWatcherA,
+      actor: sessions[blackSide],
+      recipient: sessions[whiteSide],
+      receiverWatcher: reconnectWhiteWatcher,
       code,
       move: { from: "b8", to: "c6" },
       ply: 4,
     });
     assert.equal(fourth.senderView.fen.split(/\s+/)[1], "w");
-    const returnedB = await newRealtimeWatcher("b", code, "after-disconnect");
+    const returnedBlackWatcher = await newRealtimeWatcher(blackSide, code, "after-disconnect");
     const [returnViewA, returnViewB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
-    assert.equal(returnViewA.fen, returnViewB.fen, "reconnected B loads the current board");
-    assert.equal(returnViewB.moves.length, 4, "reconnected B restores the complete history");
+    assert.equal(returnViewA.fen, returnViewB.fen, "reconnected Black loads the current board");
+    assert.equal(returnViewB.moves.length, 4, "reconnected Black restores the complete history");
     const fifth = await playAndVerify({
-      actor: sessions.a,
-      recipient: sessions.b,
-      receiverWatcher: returnedB,
+      actor: sessions[whiteSide],
+      recipient: sessions[blackSide],
+      receiverWatcher: returnedBlackWatcher,
       code,
       move: { from: "f1", to: "c4" },
       ply: 5,
     });
     assert.equal(fifth.senderView.fen.split(/\s+/)[1], "b");
     const sixth = await playAndVerify({
-      actor: sessions.b,
-      recipient: sessions.a,
-      receiverWatcher: reconnectWatcherA,
+      actor: sessions[blackSide],
+      recipient: sessions[whiteSide],
+      receiverWatcher: reconnectWhiteWatcher,
       code,
       move: { from: "g8", to: "f6" },
       ply: 6,
     });
     assert.equal(sixth.senderView.status, "active");
-    await reconnectWatcherA.close();
-    await returnedB.close();
+    await reconnectWhiteWatcher.close();
+    await returnedBlackWatcher.close();
+
+    failedPhase = "play from the published browser UI, disconnect Black, and restore the latest board";
+    const whitePage = browserSession.pages[whiteSide];
+    const blackPage = browserSession.pages[blackSide];
+    await Promise.all([
+      waitForBrowserMove(whitePage, "g8", "f6", "Cavalo preta"),
+      waitForBrowserMove(blackPage, "g8", "f6", "Cavalo preta"),
+    ]);
+    await blackPage.close();
+    await playBrowserMove(whitePage, "g2", "g3", "Peão branca");
+    const blackPageAfterReconnect = await browserSession.contexts[blackSide].newPage();
+    blackPageAfterReconnect.on("pageerror", (error) => browserSession.pageErrors[blackSide].push(error.message));
+    browserSession.pages[blackSide] = blackPageAfterReconnect;
+    await blackPageAfterReconnect.goto(roomUrl(code), { waitUntil: "domcontentloaded" });
+    await waitForBoard(blackPageAfterReconnect);
+    await waitForBrowserMove(blackPageAfterReconnect, "g2", "g3", "Peão branca");
+    assert.deepEqual(await browserBoard(whitePage), await browserBoard(blackPageAfterReconnect), "reconnected Black restores the same board after White moved offline");
+    await playBrowserMove(blackPageAfterReconnect, "d7", "d6", "Peão preta");
+    await waitForBrowserMove(whitePage, "d7", "d6", "Peão preta");
+    assert.deepEqual(await browserBoard(whitePage), await browserBoard(blackPageAfterReconnect), "Black's UI reply synchronizes back to White");
+    const [finalA, finalB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
+    assert.equal(finalA.moves.length, 8, "the real game persisted all eight plies");
+    assert.equal(finalA.fen, finalB.fen, "both users have the same final persisted board");
+    assert.deepEqual(finalA.moves, finalB.moves, "both users have the same final move history");
+
+    for (const side of ["a", "b"]) {
+      assert.deepEqual(browserSession.pageErrors[side], [], `browser ${side.toUpperCase()} had no uncaught page errors`);
+      await assertNoVisibleUiErrors(browserSession.pages[side], `browser ${side.toUpperCase()} at the end of the game`);
+    }
 
     failedPhase = "complete the real two-account online game flow";
-    const summary = "Two Supabase users; friend request/accept; invite delivery; same room join; rejected out-of-turn move; six legal moves; Realtime delivery both ways; persisted sessions and game state after client reload; disconnect/reconnect recovery.";
+    const summary = "Two distinct Supabase users signed in through the published UI; friendship; A created a private challenge; B received/accepted it; both joined one board; server rejected an out-of-turn move; eight persisted legal plies; Realtime delivery both ways; actual browser refresh; disconnect/reconnect; UI moves synchronized both ways.";
     console.log(`ONLINE GAMES E2E PASSED: ${summary}`);
     console.log(`::notice title=ONLINE_GAMES_E2E_PASSED::${summary}`);
   } catch (error) {
@@ -451,6 +578,7 @@ async function main() {
     console.log(`::error title=Online games E2E (${failedPhase})::${safeMessage}`);
     process.exitCode = 1;
   } finally {
+    await browserSession?.close().catch(() => undefined);
     await cleanupGame();
     await closeAllRealtime();
     // Include the unique prefix even if a failure happened before creating the game;

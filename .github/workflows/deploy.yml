@@ -63,6 +63,10 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
 
+      - name: Install Chromium for optional online-games E2E
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e }}
+        run: npx playwright install --with-deps chromium
+
       - name: Two-user production online-games E2E (explicit opt-in)
         if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e }}
         run: npm run test:e2e:online-production
