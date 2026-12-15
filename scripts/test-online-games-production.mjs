@@ -389,7 +389,6 @@ async function newRealtimeWatcher(side, code, suffix) {
   const client = createClient(supabaseUrl, publishableKey, {
     auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
   });
-  realtimeClients.add(client);
   const { error: sessionError } = await client.auth.setSession({
     access_token: sessions[side].access_token,
     refresh_token: sessions[side].refresh_token,
