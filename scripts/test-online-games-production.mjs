@@ -214,6 +214,14 @@ async function assertNoVisibleUiErrors(page, label) {
   assert.deepEqual(messages, [], `${label} has no visible server or UI alerts`);
 }
 
+async function assertBrowserRoomRead(browserSession, side) {
+  await waitUntil(`browser ${side.toUpperCase()} reads the invited room with its own authenticated session`,
+    async () => browserSession.apiDiagnostics[side].slice(),
+    (responses) => responses.some((response) => response.endpoint === "game"
+      && response.status === 200 && response.hasAuthorization
+      && response.playerMatchesExpected && response.roomCodeMatches === true), 8_000);
+}
+
 async function waitForBrowserMove(page, from, to, pieceLabel) {
   await page.waitForFunction(({ source, target, label }) => {
     const pieceLabels = (square) => {
@@ -338,6 +346,7 @@ async function createAndJoinFromBrowser(browserSession) {
   assert.equal(activeA.black.id, activeA.me === "b" ? profiles.a.id : profiles.b.id);
   assert.equal(activeB.me, activeA.me === "w" ? "b" : "w");
   assert.deepEqual(await browserBoard(pages.a), await browserBoard(pages.b), "both browser clients render the same initial board");
+  await Promise.all([assertBrowserRoomRead(browserSession, "a"), assertBrowserRoomRead(browserSession, "b")]);
   assert.equal(new URL(pages.a.url()).searchParams.get("code"), code);
   assert.equal(new URL(pages.b.url()).searchParams.get("code"), code);
   await Promise.all([assertNoVisibleUiErrors(pages.a, "A's room"), assertNoVisibleUiErrors(pages.b, "B's room")]);
