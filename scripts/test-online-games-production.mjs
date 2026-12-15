@@ -14,6 +14,12 @@ const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || publicConstant("PAG
 const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || publicConstant("PAGES_SUPABASE_PUBLISHABLE_KEY");
 const origin = "https://thatdp.github.io";
 const siteBaseUrl = (process.env.ONLINE_E2E_SITE_URL || `${origin}/Ultimate-Chess`).replace(/\/+$/, "");
+const sitePathPrefix = new URL(siteBaseUrl).pathname.replace(/\/+$/, "");
+function isRoomPage(url) {
+  return url.origin === new URL(siteBaseUrl).origin
+    && url.pathname === `${sitePathPrefix}/multiplayer/room/`
+    && url.searchParams.has("code");
+}
 if (process.env.ALLOW_PRODUCTION_E2E !== "true") {
   console.error("Refusing to create disposable users or games in production. Set ALLOW_PRODUCTION_E2E=true only for an explicitly approved production test.");
   process.exit(2);
@@ -257,18 +263,15 @@ async function openBrowserSessions() {
 async function createAndJoinFromBrowser(browserSession) {
   const { pages } = browserSession;
   await pages.a.getByRole("button", { name: /Desafiar/ }).click();
-  await pages.a.waitForURL((url) => url.pathname.includes("/multiplayer/room/") && url.searchParams.has("code"), { timeout: 20_000 });
+  try {
+    await pages.a.waitForURL(isRoomPage, { timeout: 20_000 });
+  } catch {
+    throw new Error(`A's challenge navigation did not reach the published room route (path=${new URL(pages.a.url()).pathname})`);
+  }
   const code = new URL(pages.a.url()).searchParams.get("code")?.toUpperCase() ?? "";
   assert.match(code, /^[A-F0-9]{32}$/, "A created a 128-bit invite from the published multiplayer UI");
   gameCodes.add(code);
   activeGameCode = code;
-
-  await pages.a.getByText(/Aguardando adversário/).waitFor({ state: "visible", timeout: 20_000 });
-  const inviteText = pages.b.getByText(/te desafiou:/);
-  await inviteText.waitFor({ state: "visible", timeout: 20_000 });
-  const inviteState = await waitUntil("friend invite delivered to B", () => apiGet("/api/social", sessions.b),
-    (data) => Array.isArray(data.invites) && data.invites.some((invite) => invite.code === code));
-  assert.equal(inviteState.invites.find((invite) => invite.code === code)?.from, usernames.a, "B received A's invite");
 
   const [waitingA, waitingB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
   assert.equal(waitingA.code, waitingB.code, "both users opened the same waiting game");
@@ -277,6 +280,21 @@ async function createAndJoinFromBrowser(browserSession) {
   assert.equal(waitingA.me === "w" || waitingA.me === "b", true, "A owns one seat before B joins");
   assert.equal(waitingB.me, null, "B is not a player until accepting the invite");
   assert.equal(waitingA.inviteeId, profiles.b.id, "invite is addressed to B");
+
+  try {
+    await pages.a.getByText(/Aguardando adversário/).waitFor({ state: "visible", timeout: 20_000 });
+  } catch {
+    const uiText = (await pages.a.locator("body").innerText()).replaceAll(code, "[room]")
+      .replaceAll(usernames.a, "A").replaceAll(usernames.b, "B").replace(/\s+/g, " ").slice(0, 450);
+    const alerts = await pages.a.getByRole("alert").allTextContents();
+    throw new Error(`A's published UI did not render its waiting room (path=${new URL(pages.a.url()).pathname}, status=${waitingA.status}, seat=${waitingA.me}, alerts=${JSON.stringify(alerts)}, ui=${JSON.stringify(uiText)})`);
+  }
+
+  const inviteText = pages.b.getByText(/te desafiou:/);
+  await inviteText.waitFor({ state: "visible", timeout: 20_000 });
+  const inviteState = await waitUntil("friend invite delivered to B", () => apiGet("/api/social", sessions.b),
+    (data) => Array.isArray(data.invites) && data.invites.some((invite) => invite.code === code));
+  assert.equal(inviteState.invites.find((invite) => invite.code === code)?.from, usernames.a, "B received A's invite");
 
   await pages.b.getByRole("link", { name: "Aceitar", exact: true }).click();
   await pages.b.waitForURL((url) => url.pathname.includes("/multiplayer/room/") && url.searchParams.get("code") === code, { timeout: 20_000 });
