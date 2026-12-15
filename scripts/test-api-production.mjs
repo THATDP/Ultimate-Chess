@@ -50,12 +50,25 @@ function requireCors(response, expectedMethod, path) {
   assert.ok((response.headers.get("Vary") ?? "").split(",").some((value) => value.trim().toLowerCase() === "origin"), `Vary: Origin for ${path}`);
 }
 
+let loggedSafeFailureCategory = false;
 async function request(path, init) {
-  return fetch(`${functionUrl}${path}`, {
+  const response = await fetch(`${functionUrl}${path}`, {
     ...init,
     cache: "no-store",
     signal: AbortSignal.timeout(20_000),
   });
+  if (response.status >= 500 && !loggedSafeFailureCategory) {
+    const payload = await response.clone().json().catch(() => null);
+    const error = typeof payload?.error === "string" ? payload.error : "";
+    const category = error === "O backend Supabase ainda não está pronto."
+      ? "handler-configuration"
+      : error === "Erro interno do backend Supabase."
+        ? "handler-request"
+        : response.status === 503 ? "function-runtime-or-gateway" : "unclassified";
+    console.error(`Production API safe diagnostic: HTTP ${response.status}, category=${category}; no response body or credentials logged.`);
+    loggedSafeFailureCategory = true;
+  }
+  return response;
 }
 
 for (const testCase of requests) {
