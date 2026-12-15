@@ -19,7 +19,8 @@ assert.equal(deployApiBundle, apiBundle, "the committed deploy bundle must match
 function prepareBundleForLocalSmoke(bundle, name) {
   const sdkImport = bundle.match(/^import\s*\{\s*createClient(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*\}\s*from\s*["']npm:@supabase\/supabase-js@2["'];\s*/);
   assert.ok(sdkImport, `${name} must have one direct static Deno npm SDK import`);
-  const moduleCode = bundle.slice(sdkImport[0].length);
+  const moduleCode = bundle.slice(sdkImport[0].length)
+    .replace(/from"npm:chess\.js@[^\"]+"/g, 'from"chess.js"');
   assert.doesNotMatch(bundle, /\bnew\s+Function\s*\(/,
     `${name} must not load its handler through dynamic code evaluation`);
   assert.doesNotMatch(bundle, /\bDecompressionStream\s*\(/,
@@ -29,9 +30,10 @@ function prepareBundleForLocalSmoke(bundle, name) {
   assert.equal((bundle.match(/\bDeno\.serve\s*\(/g) ?? []).length, 1,
     `${name} must expose one direct Deno.serve entrypoint`);
 
-  // Node cannot resolve Deno's npm: scheme. Replace only that import in the
-  // temporary smoke copy; real Deno resolution is covered by deno check and
-  // the production smoke after deployment.
+  // Node cannot resolve Deno's npm: scheme. Replace the chess package
+  // specifier with its installed Node equivalent in this temporary smoke copy;
+  // the Supabase SDK remains stubbed, while real Deno imports are checked by
+  // deno check and the production smoke after deployment.
   const importedName = sdkImport[1] ?? "createClient";
   const testBinding = `const ${importedName} = () => { throw new Error("Supabase SDK must not initialize in this configuration-only smoke test."); };\n`;
   return testBinding + moduleCode;
@@ -120,7 +122,7 @@ try {
   }));
   assert.equal(authProfile.status, 503, "the auth handler reports missing local secrets, not startup failure");
 
-  console.log("Edge bundle smoke passed: both direct Deno ESM entrypoints register; the single npm SDK import is isolated for Node; API/auth preflights and guarded local configuration responses pass.");
+  console.log("Edge bundle smoke passed: both direct Deno ESM entrypoints register; Deno-only npm imports are adapted for Node; API/auth preflights and guarded local configuration responses pass.");
 } finally {
   if (previousDeno === undefined) delete globalThis.Deno;
   else globalThis.Deno = previousDeno;
