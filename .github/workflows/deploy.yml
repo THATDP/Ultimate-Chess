@@ -6,6 +6,20 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      run_online_games_e2e:
+        description: "Create disposable production users and games; remove the emitted test prefix from Supabase after the run."
+        required: true
+        type: boolean
+        default: false
+      online_games_e2e_site:
+        description: "Choose the published GitHub Pages site or the static build from this branch. Both use the production Supabase backend."
+        required: true
+        type: choice
+        options:
+          - published
+          - branch-build
+        default: published
 
 permissions:
   contents: read
@@ -57,9 +71,6 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
 
-      - name: Smoke-test published GitHub Pages routes
-        run: npm run test:pages-production
-
       - name: Build static site for the repository path
         run: npm run build:pages
         env:
@@ -68,6 +79,36 @@ jobs:
           NEXT_PUBLIC_BASE_PATH: /Ultimate-Chess
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+
+      - name: Install Chromium for optional online-games E2E
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e }}
+        run: npx playwright install --with-deps chromium
+
+      - name: Two-user production online-games E2E (explicit opt-in)
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e }}
+        run: |
+          if [ "$ONLINE_E2E_SITE_SOURCE" = "branch-build" ]; then
+            mkdir -p /tmp/ultimate-chess-pages-preview/Ultimate-Chess
+            cp -a next-pages/. /tmp/ultimate-chess-pages-preview/Ultimate-Chess/
+            python3 -m http.server 3000 --bind 127.0.0.1 --directory /tmp/ultimate-chess-pages-preview >/tmp/ultimate-chess-pages-preview.log 2>&1 &
+            server_pid=$!
+            trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+            for attempt in $(seq 1 30); do
+              if curl --fail --silent http://127.0.0.1:3000/Ultimate-Chess/ >/dev/null; then break; fi
+              sleep 1
+            done
+            curl --fail --silent http://127.0.0.1:3000/Ultimate-Chess/ >/dev/null
+          fi
+          npm run test:e2e:online-production
+        env:
+          ALLOW_PRODUCTION_E2E: "true"
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          ONLINE_E2E_SITE_SOURCE: ${{ inputs.online_games_e2e_site }}
+          ONLINE_E2E_SITE_URL: ${{ inputs.online_games_e2e_site == 'branch-build' && 'http://127.0.0.1:3000/Ultimate-Chess' || 'https://thatdp.github.io/Ultimate-Chess' }}
+
+      - name: Smoke-test published GitHub Pages routes
+        run: npm run test:pages-production
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

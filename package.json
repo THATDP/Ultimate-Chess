@@ -12,6 +12,7 @@
     "test:api-production": "node scripts/test-api-production.mjs",
     "test:pages-production": "node scripts/test-pages-production.mjs",
     "test:e2e:auth": "node scripts/test-auth-e2e.mjs",
+    "test:e2e:online-production": "node scripts/test-online-games-production.mjs",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
@@ -39,6 +40,7 @@
     "esbuild": "^0.25.12",
     "eslint": "9.39.4",
     "eslint-config-next": "16.4.6",
+    "playwright": "^1.66.0",
     "postcss": "8.5.23",
     "tailwindcss": "4.1.17",
     "tsx": "^4.20.6",

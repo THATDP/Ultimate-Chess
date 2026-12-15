@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import AuthBox from "@/components/AuthBox";
 import GamePanel from "@/components/GamePanel";
 import { Clock } from "@/components/PlayClient";
@@ -18,11 +18,8 @@ interface View {
 }
 
 export default function MultiplayerRoom({ initialCode }: { initialCode: string }) {
-  const [code] = useState(() => {
-    if (typeof window === "undefined") return initialCode;
-    const codeFromQuery = new URLSearchParams(window.location.search).get("code");
-    return (codeFromQuery ?? initialCode).trim().toUpperCase();
-  });
+  const searchParams = useSearchParams();
+  const code = (searchParams.get("code") ?? initialCode).trim().toUpperCase();
   const router = useRouter();
   const { me, loading, refresh } = useMe();
   const [view, setView] = useState<View | null>(null);

@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import MultiplayerRoom from "@/components/MultiplayerRoom";
 
 export const dynamicParams = false;
@@ -8,5 +9,9 @@ export function generateStaticParams() {
 
 export default async function MultiplayerRoomPage({ params }: { params: Promise<{ code: string }> }) {
   const { code } = await params;
-  return <MultiplayerRoom initialCode={code} />;
+  return (
+    <Suspense fallback={<p className="p-6">Carregando…</p>}>
+      <MultiplayerRoom initialCode={code} />
+    </Suspense>
+  );
 }
