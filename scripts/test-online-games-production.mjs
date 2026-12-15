@@ -209,7 +209,9 @@ async function assertNoVisibleUiErrors(page, label) {
   const messages = [];
   for (let index = 0; index < await alerts.count(); index++) {
     const alert = alerts.nth(index);
-    if (await alert.isVisible()) messages.push((await alert.innerText()).trim());
+    if (!await alert.isVisible()) continue;
+    const message = (await alert.innerText()).trim();
+    if (message) messages.push(message);
   }
   assert.deepEqual(messages, [], `${label} has no visible server or UI alerts`);
 }

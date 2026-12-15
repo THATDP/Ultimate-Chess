@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       run_online_games_e2e:
-        description: "Create disposable users and run the two-user online-game test."
+        description: "Create disposable production users and games; remove the emitted test prefix from Supabase after the run."
         required: true
         type: boolean
         default: false
