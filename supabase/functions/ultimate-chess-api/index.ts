@@ -55,6 +55,17 @@ function clean(value: unknown, max: number) {
   return String(value ?? "").replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, max);
 }
 
+function safeErrorMetadata(error: unknown) {
+  const value = error && typeof error === "object" ? error as { name?: unknown; code?: unknown } : {};
+  const name = typeof value.name === "string" && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(value.name)
+    ? value.name
+    : "UnknownError";
+  const code = typeof value.code === "string" && /^[A-Z0-9_]{1,32}$/.test(value.code)
+    ? value.code
+    : undefined;
+  return code ? { name, code } : { name };
+}
+
 const newCode = newGameCode;
 
 function validVariant(variant: string) {
@@ -901,7 +912,7 @@ async function handler(req: Request): Promise<Response> {
   try {
     return withCors(req, await route(req), API_METHODS);
   } catch (error) {
-    console.error("Ultimate Chess Edge API error:", error);
+    console.error("Ultimate Chess Edge API request failed:", safeErrorMetadata(error));
     return withCors(req, json({ error: "Erro interno do backend Supabase." }, 500), API_METHODS);
   }
 }

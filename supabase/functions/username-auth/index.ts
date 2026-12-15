@@ -28,6 +28,17 @@ function json(data: unknown, status = 200) {
   });
 }
 
+function safeErrorMetadata(error: unknown) {
+  const value = error && typeof error === "object" ? error as { name?: unknown; code?: unknown } : {};
+  const name = typeof value.name === "string" && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(value.name)
+    ? value.name
+    : "UnknownError";
+  const code = typeof value.code === "string" && /^[A-Z0-9_]{1,32}$/.test(value.code)
+    ? value.code
+    : undefined;
+  return code ? { name, code } : { name };
+}
+
 function database() {
   if (!supabaseUrl || !serviceRoleKey) throw new Error("Supabase Auth service configuration is missing.");
   admin ??= createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
@@ -340,7 +351,7 @@ async function handler(req: Request) {
   try {
     return withCors(req, await route(req), AUTH_METHODS);
   } catch (error) {
-    console.error("Username auth function error:", error);
+    console.error("Username auth request failed:", safeErrorMetadata(error));
     return withCors(req, json({ error: "Erro interno de autenticação." }, 500), AUTH_METHODS);
   }
 }

@@ -6,6 +6,7 @@
     "build": "next build",
     "build:pages": "node scripts/build-pages.mjs",
     "build:supabase-function": "node scripts/build-supabase-function.mjs",
+    "test:edge-bundle": "node scripts/test-edge-bundle.mjs",
     "test:auth": "tsx scripts/test-auth-input.ts",
     "test:security": "tsx scripts/test-game-access.ts",
     "test:recovery-tournaments": "tsx scripts/test-recovery-tournaments.ts",

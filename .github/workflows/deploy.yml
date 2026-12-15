@@ -7,6 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      deploy_supabase_api:
+        description: "Build and deploy the current branch's static Supabase API bundle to production, then run remote smoke and optional two-user E2E. Requires the SUPABASE_ACCESS_TOKEN Actions secret."
+        required: true
+        type: boolean
+        default: false
       run_online_games_e2e:
         description: "Create disposable production users, rooms, and a tournament; includes the ten-minute room TTL. Remove the emitted test prefix from Supabase after the run."
         required: true
@@ -64,8 +69,10 @@ jobs:
           npm run build:supabase-function
           node --input-type=module --check < supabase/functions/ultimate-chess-api/.generated.js
           node --input-type=module --check < supabase/functions/username-auth/.generated.js
+          npm run test:edge-bundle
 
       - name: Smoke-test the live Supabase API
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.deploy_supabase_api) }}
         run: npm run test:api-production
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
@@ -81,11 +88,11 @@ jobs:
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
 
       - name: Install Chromium for optional online-games E2E
-        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e && !inputs.deploy_supabase_api }}
         run: npx playwright install --with-deps chromium
 
       - name: Two-user production lifecycle and notifications E2E (explicit opt-in)
-        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e && !inputs.deploy_supabase_api }}
         run: |
           if [ "$ONLINE_E2E_SITE_SOURCE" = "branch-build" ]; then
             mkdir -p /tmp/ultimate-chess-pages-preview/Ultimate-Chess
@@ -115,6 +122,95 @@ jobs:
         uses: actions/upload-pages-artifact@v5
         with:
           path: ./next-pages
+
+  deploy_supabase_api:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_supabase_api }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build and validate the real Deno entrypoints
+        run: |
+          npm run build:supabase-function
+          node --input-type=module --check < supabase/functions/ultimate-chess-api/.generated.js
+          node --input-type=module --check < supabase/functions/username-auth/.generated.js
+          npm run test:edge-bundle
+          npx --yes deno check supabase/functions/ultimate-chess-api/.generated.js supabase/functions/username-auth/.generated.js
+
+      - name: Require the repository deployment credential without printing it
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error title=Supabase deployment credential::Configure the repository Actions secret SUPABASE_ACCESS_TOKEN before deploying."
+            exit 1
+          fi
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Deploy the static API bundle with JWT verification disabled
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: supabase functions deploy ultimate-chess-api --project-ref ofaowctvgryrqbxsjnie --no-verify-jwt
+
+      - name: Smoke-test the live Supabase API after deployment
+        run: npm run test:api-production
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+
+      - name: Build the current branch site for production E2E
+        if: ${{ inputs.run_online_games_e2e && inputs.online_games_e2e_site == 'branch-build' }}
+        run: npm run build:pages
+        env:
+          GITHUB_PAGES_BUILD: "true"
+          NEXT_PUBLIC_GITHUB_PAGES: "true"
+          NEXT_PUBLIC_BASE_PATH: /Ultimate-Chess
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+
+      - name: Install Chromium for the two-user production E2E
+        if: ${{ inputs.run_online_games_e2e }}
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the two-user production lifecycle and notification E2E
+        if: ${{ inputs.run_online_games_e2e }}
+        run: |
+          if [ "$ONLINE_E2E_SITE_SOURCE" = "branch-build" ]; then
+            mkdir -p /tmp/ultimate-chess-pages-preview/Ultimate-Chess
+            cp -a next-pages/. /tmp/ultimate-chess-pages-preview/Ultimate-Chess/
+            python3 -m http.server 3000 --bind 127.0.0.1 --directory /tmp/ultimate-chess-pages-preview >/tmp/ultimate-chess-pages-preview.log 2>&1 &
+            server_pid=$!
+            trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+            for attempt in $(seq 1 30); do
+              if curl --fail --silent http://127.0.0.1:3000/Ultimate-Chess/ >/dev/null; then break; fi
+              sleep 1
+            done
+            curl --fail --silent http://127.0.0.1:3000/Ultimate-Chess/ >/dev/null
+          fi
+          npm run test:e2e:online-production
+        env:
+          ALLOW_PRODUCTION_E2E: "true"
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          ONLINE_E2E_SITE_SOURCE: ${{ inputs.online_games_e2e_site }}
+          ONLINE_E2E_SITE_URL: ${{ inputs.online_games_e2e_site == 'branch-build' && 'http://127.0.0.1:3000/Ultimate-Chess' || 'https://thatdp.github.io/Ultimate-Chess' }}
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
