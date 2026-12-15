@@ -26,6 +26,7 @@ const requests = [
   { path: "/api/games/AAAAA", method: "GET", headers: ["authorization", "apikey"] },
   { path: "/api/tournaments", method: "GET", headers: ["authorization", "apikey"] },
   { path: "/api/tournaments", method: "POST", headers: ["authorization", "apikey", "content-type"] },
+  { path: "/api/notifications", method: "GET", headers: ["apikey"] },
 ];
 
 async function check(name, action) {
@@ -115,6 +116,17 @@ await check("GET /api/health", async () => {
   assert.equal(health?.ok, true, "database health endpoint");
 });
 
+await check("GET /api/notifications requires authentication", async () => {
+  const response = await request("/api/notifications", {
+    method: "GET",
+    headers: { Origin: origin, apikey: publishableKey },
+  });
+  assert.equal(response.status, 401, `HTTP ${response.status}, expected unauthenticated 401`);
+  requireCors(response, "GET", "/api/notifications");
+  const payload = await response.json();
+  assert.match(payload?.error ?? "", /Entre para consultar notifica/iu, "notifications are protected by authentication");
+});
+
 await check("GET public games", async () => {
   const games = await getJson("/api/games?view=public");
   assert.ok(Array.isArray(games?.open) && Array.isArray(games?.live) && Array.isArray(games?.finished), "public game lists are arrays");
@@ -142,4 +154,4 @@ if (failures.length) {
   process.exit(1);
 }
 
-console.log(`Production API smoke passed: ${requests.length + 1} OPTIONS preflights, anonymous profile, health, public/mine game lists, missing-game 404, and tournament/ranking arrays (${new URL(supabaseUrl).hostname}).`);
+console.log(`Production API smoke passed: ${requests.length + 1} OPTIONS preflights, anonymous profile, health, notification authentication gate, public/mine game lists, missing-game 404, and tournament/ranking arrays (${new URL(supabaseUrl).hostname}).`);

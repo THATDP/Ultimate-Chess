@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       run_online_games_e2e:
-        description: "Create disposable production users and games; remove the emitted test prefix from Supabase after the run."
+        description: "Create disposable production users, rooms, and a tournament; includes the ten-minute room TTL. Remove the emitted test prefix from Supabase after the run."
         required: true
         type: boolean
         default: false
@@ -84,7 +84,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e }}
         run: npx playwright install --with-deps chromium
 
-      - name: Two-user production online-games E2E (explicit opt-in)
+      - name: Two-user production lifecycle and notifications E2E (explicit opt-in)
         if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/4c2b4d23-ultimate-chess' && inputs.run_online_games_e2e }}
         run: |
           if [ "$ONLINE_E2E_SITE_SOURCE" = "branch-build" ]; then
