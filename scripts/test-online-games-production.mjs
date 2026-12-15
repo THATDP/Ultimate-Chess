@@ -159,11 +159,29 @@ function roomUrl(code) {
 }
 
 async function loginInBrowser(page, side) {
+  const authResponses = [];
+  const requestFailures = [];
+  page.on("response", (response) => {
+    if (response.url().includes("/functions/v1/username-auth/api/auth")) {
+      authResponses.push({ method: response.request().method(), status: response.status() });
+    }
+  });
+  page.on("requestfailed", (request) => {
+    if (request.url().includes("/functions/v1/username-auth/api/auth")) {
+      requestFailures.push(request.failure()?.errorText ?? "unknown network failure");
+    }
+  });
   await page.goto(`${siteBaseUrl}/community/`, { waitUntil: "domcontentloaded" });
   await page.getByLabel("Username").fill(usernames[side]);
   await page.getByLabel("Senha").fill(passwords[side]);
   await page.locator("form").getByRole("button", { name: "Entrar", exact: true }).click();
-  await page.locator("#auth-username").waitFor({ state: "detached", timeout: 20_000 });
+  try {
+    await page.locator("#auth-username").waitFor({ state: "detached", timeout: 20_000 });
+  } catch {
+    const alerts = await page.getByRole("alert").allTextContents();
+    const status = await page.getByRole("status").allTextContents();
+    throw new Error(`Browser login for ${side.toUpperCase()} did not complete (authResponses=${JSON.stringify(authResponses)}, requestFailures=${JSON.stringify(requestFailures)}, alerts=${JSON.stringify(alerts)}, status=${JSON.stringify(status)})`);
+  }
   await page.locator(".tab").filter({ hasText: "Amigos" }).click();
   await page.getByPlaceholder("Nome exato do jogador").waitFor({ state: "visible", timeout: 20_000 });
 }
