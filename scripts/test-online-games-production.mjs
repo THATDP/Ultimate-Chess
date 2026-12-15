@@ -35,8 +35,9 @@ const passwords = { a: randomBytes(24).toString("base64url"), b: randomBytes(24)
 const sessions = {};
 const profiles = {};
 const persistedSessionStores = { a: new Map(), b: new Map() };
-const realtimeClients = new Set();
 const subscriptions = new Set();
+const eventReceivedAt = new WeakMap();
+const moveLatencySamples = [];
 const gameCodes = new Set();
 const tournamentIds = new Set();
 const WAITING_ROOM_TTL_MS = 10 * 60 * 1000;
@@ -406,6 +407,7 @@ async function newRealtimeWatcher(side, code, suffix) {
     }, (payload) => {
       if (payload.new?.code !== code) return;
       events.push(payload.new);
+      eventReceivedAt.set(payload.new, performance.now());
       const moves = movesFromRealtimeRow(payload.new);
       for (const waiter of [...waiters]) {
         if (moves && moves.length >= waiter.ply) {
@@ -470,14 +472,23 @@ async function closeAllRealtime() {
     await subscription.client.removeChannel(subscription.channel).catch(() => undefined);
     subscriptions.delete(subscription);
   }
-  for (const client of realtimeClients) await client.auth.signOut({ scope: "local" }).catch(() => undefined);
-  realtimeClients.clear();
+  // These clients are ephemeral and non-persistent. signOut({ scope: "local" }) still revokes
+  // their refresh tokens server-side, invalidating sessions needed by later E2E phases.
 }
 
 async function playAndVerify({ actor, recipient, receiverWatcher, code, move, ply }) {
+  const requestStartedAt = performance.now();
   const result = await apiPost(`/api/games/${code}`, { action: "move", ...move }, actor);
+  const responseReceivedAt = performance.now();
   assert.equal(result.data.ok, true, `ply ${ply} accepted by the server`);
   const event = await receiverWatcher.waitForPly(ply);
+  const realtimeReceivedAt = eventReceivedAt.get(event) ?? performance.now();
+  const latency = {
+    apiRoundTripMs: responseReceivedAt - requestStartedAt,
+    requestToRealtimeMs: realtimeReceivedAt - requestStartedAt,
+  };
+  moveLatencySamples.push(latency);
+  console.log(`ONLINE_MOVE_LATENCY ply=${ply} api_rtt_ms=${latency.apiRoundTripMs.toFixed(1)} request_to_realtime_ms=${latency.requestToRealtimeMs.toFixed(1)}`);
   assert.equal(event.code, code, `Realtime event for ply ${ply} is for the same room`);
   const [senderView, recipientView] = await Promise.all([room(actor, code), room(recipient, code)]);
   assert.equal(senderView.moves.length, ply, `sender sees ply ${ply}`);
@@ -486,6 +497,18 @@ async function playAndVerify({ actor, recipient, receiverWatcher, code, move, pl
   assert.equal(senderView.fen, event.fen, `Realtime event carries the persisted FEN at ply ${ply}`);
   assert.deepEqual(senderView.moves, recipientView.moves, `both users see the same history at ply ${ply}`);
   return { senderView, recipientView };
+}
+
+function percentile(values, fraction) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)];
+}
+
+function moveLatencySummary() {
+  const apiRtts = moveLatencySamples.map((sample) => sample.apiRoundTripMs);
+  const realtimeLatencies = moveLatencySamples.map((sample) => sample.requestToRealtimeMs);
+  return `Measured live move latency over ${moveLatencySamples.length} moves: API RTT p50=${percentile(apiRtts, 0.5).toFixed(1)}ms p95=${percentile(apiRtts, 0.95).toFixed(1)}ms; request-to-Realtime p50=${percentile(realtimeLatencies, 0.5).toFixed(1)}ms p95=${percentile(realtimeLatencies, 0.95).toFixed(1)}ms.`;
 }
 
 async function cleanupGame() {
@@ -805,7 +828,7 @@ async function main() {
     const browserSite = process.env.ONLINE_E2E_SITE_SOURCE === "branch-build"
       ? "current GitHub Pages static build served locally"
       : "published GitHub Pages UI";
-    const summary = `Two distinct Supabase users signed in through the ${browserSite}; friendship and authenticated notifications including read-state updates; invite acceptance and creator-only cancellation; eight persisted legal plies, turn rejection, Realtime delivery both ways, browser refresh and reconnect; two-player elimination tournament start/result/finalization; ten-minute waiting-room expiry and notifications to both users.`;
+    const summary = `Two distinct Supabase users signed in through the ${browserSite}; friendship and authenticated notifications including read-state updates; invite acceptance and creator-only cancellation; eight persisted legal plies, turn rejection, Realtime delivery both ways, browser refresh and reconnect; two-player elimination tournament start/result/finalization; ten-minute waiting-room expiry and notifications to both users. ${moveLatencySummary()}`;
     console.log(`ONLINE GAMES E2E PASSED: ${summary}`);
     console.log(`::notice title=ONLINE_GAMES_E2E_PASSED::${summary}`);
   } catch (error) {
