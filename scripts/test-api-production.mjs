@@ -51,6 +51,7 @@ function requireCors(response, expectedMethod, path) {
 }
 
 let loggedSafeFailureCategory = false;
+let safeFailureCategory = null;
 async function request(path, init) {
   const response = await fetch(`${functionUrl}${path}`, {
     ...init,
@@ -65,6 +66,7 @@ async function request(path, init) {
       : error === "Erro interno do backend Supabase."
         ? "handler-request"
         : response.status === 503 ? "function-runtime-or-gateway" : "unclassified";
+    safeFailureCategory = category;
     console.error(`Production API safe diagnostic: HTTP ${response.status}, category=${category}; no response body or credentials logged.`);
     loggedSafeFailureCategory = true;
   }
@@ -162,7 +164,8 @@ await check("GET tournaments", async () => {
 
 if (failures.length) {
   console.error(`Production API smoke failed (${failures.length} checks). Details above; response bodies and credentials were not printed.`);
-  const annotation = failures.join(" | ").replace(/[\r\n]/g, " ");
+  const diagnostic = safeFailureCategory ? `safe-diagnostic-category=${safeFailureCategory}` : "no HTTP 5xx observed";
+  const annotation = [diagnostic, ...failures].join(" | ").replace(/[\r\n]/g, " ");
   console.log(`::error title=Production API smoke::${annotation}`);
   process.exit(1);
 }
