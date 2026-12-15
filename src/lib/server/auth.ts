@@ -2,7 +2,7 @@ import { headers } from "next/headers";
 import { createClient } from "@supabase/supabase-js";
 import { db } from "@/db";
 import { players } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { eq, lte, and } from "drizzle-orm";
 
 export type Player = typeof players.$inferSelect;
 
@@ -26,7 +26,10 @@ export async function currentPlayer(): Promise<Player | null> {
   const rows = await db.select().from(players).where(eq(players.authUserId, data.user.id)).limit(1);
   const player = rows[0] ?? null;
   if (!player || player.guest) return null;
-  await db.update(players).set({ lastSeen: Date.now() }).where(eq(players.id, player.id));
+  const seenAt = Date.now();
+  if (player.lastSeen <= seenAt - 20_000) {
+    await db.update(players).set({ lastSeen: seenAt }).where(and(eq(players.id, player.id), lte(players.lastSeen, seenAt - 20_000)));
+  }
   return player;
 }
 

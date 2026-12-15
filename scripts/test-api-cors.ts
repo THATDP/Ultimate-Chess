@@ -10,6 +10,9 @@ async function main() {
     { path: "/api/games/AAAAA", method: "GET", headers: "apikey, authorization" },
     { path: "/api/tournaments", method: "GET", headers: "apikey, authorization" },
     { path: "/api/tournaments", method: "POST", headers: "apikey, authorization, content-type" },
+    { path: "/api/tournaments?id=1", method: "DELETE", headers: "apikey, authorization" },
+    { path: "/api/notifications", method: "GET", headers: "apikey, authorization" },
+    { path: "/api/notifications", method: "POST", headers: "apikey, authorization, content-type" },
   ];
 
   for (const testCase of preflightCases) {
@@ -91,7 +94,7 @@ async function main() {
   assert.equal(nonBrowserResponse.headers.get("Access-Control-Allow-Origin"), null);
   assert.match((nonBrowserResponse.headers.get("Vary") ?? "").toLowerCase(), /origin/);
 
-  console.log(`API CORS tests passed: ${preflightCases.length} game/tournament preflights, username-auth, origin/method/header rejection, and response Vary.`);
+  console.log(`API CORS tests passed: ${preflightCases.length} game/tournament/notification preflights, username-auth, origin/method/header rejection, and response Vary.`);
 }
 
 main().catch((error) => {

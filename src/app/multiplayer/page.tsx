@@ -7,16 +7,18 @@ import { api, useMe, usePoll } from "@/lib/api";
 import { VARIANTS } from "@/lib/variants";
 import { TIME_PRESETS } from "@/components/PlayClient";
 import { ONLINE_ENABLED, multiplayerRoomHref } from "@/lib/deployment";
+import { useSettings } from "@/lib/store";
 
 interface GB { code: string; title: string; status: string; result: string; moves: number; timeBase: number; inc: number; rated: boolean; white: { name: string; elo: number } | null; black: { name: string; elo: number } | null; creatorId: number; tournamentId: number | null }
 type ListState = "loading" | "error" | "ready";
 const tc = (g: GB) => (g.timeBase ? `${g.timeBase / 60000}+${g.inc / 1000}` : "∞");
 const DAILY_CHAOS = `random:${Math.floor(Date.now() / 86400000)}`;
 
-function List({ title, games, action, state }: { title: string; games: GB[]; action: string; state: ListState }) {
+function List({ title, games, action, state, description }: { title: string; games: GB[]; action: string; state: ListState; description?: string }) {
   return (
     <div className="panel p-3">
       <h3 className="mb-2 font-bold">{title}</h3>
+      {description && <p className="muted mb-2 text-xs">{description}</p>}
       {games.length === 0 && <p className="muted py-3 text-center text-sm">{state === "loading" ? "Carregando partidas…" : state === "error" ? "Lista indisponível; tente atualizar." : "Nada por aqui ainda."}</p>}
       <div className="space-y-1.5">
         {games.map((g) => (
@@ -25,7 +27,7 @@ function List({ title, games, action, state }: { title: string; games: GB[]; act
               <b>{g.white?.name ?? "—"}</b> <span className="opacity-50">vs</span> <b>{g.black?.name ?? "—"}</b>
               <span className="muted ml-2 text-xs">{g.title} · {tc(g)}{g.rated ? " · ranqueada" : ""}{g.tournamentId ? " · torneio" : ""}</span>
             </span>
-            <span className="chip">{g.status === "finished" ? g.result : action}</span>
+            <span className="chip">{g.status === "finished" ? g.result : g.status === "expired" ? "Expirada" : g.status === "cancelled" ? "Cancelada" : action}</span>
           </Link>
         ))}
       </div>
@@ -34,13 +36,15 @@ function List({ title, games, action, state }: { title: string; games: GB[]; act
 }
 
 export default function Multiplayer() {
+  const [settings] = useSettings();
   const { me, loading: meLoading, error: meError, refresh } = useMe();
   const router = useRouter();
-  const { data, loading: gamesLoading, error: gamesError } = usePoll<{ open: GB[]; live: GB[]; finished: GB[] }>(!ONLINE_ENABLED ? null : "/api/games?view=public", 3000);
-  const { data: mine, loading: mineLoading, error: mineError } = usePoll<{ games: GB[] }>(ONLINE_ENABLED && me ? "/api/games?view=mine" : null, 4000);
+  const { data, loading: gamesLoading, error: gamesError } = usePoll<{ open: GB[]; live: GB[]; finished: GB[] }>(!ONLINE_ENABLED ? null : "/api/games?view=public", 10_000);
+  const { data: mine, loading: mineLoading, error: mineError } = usePoll<{ games: GB[] }>(ONLINE_ENABLED && me ? "/api/games?view=mine" : null, 15_000);
   const [variant, setVariant] = useState("standard");
   const [preset, setPreset] = useState("blitz5");
-  const [color, setColor] = useState("r");
+  const [colorOverride, setColorOverride] = useState<"w" | "b" | "r" | null>(null);
+  const color = colorOverride ?? settings.defaultColor;
   const [pub, setPub] = useState(true);
   const [rated, setRated] = useState(false);
   const [code, setCode] = useState("");
@@ -66,6 +70,8 @@ export default function Multiplayer() {
   const hasMineData = Boolean(mine && Array.isArray(mine.games));
   const publicState: ListState = hasPublicData ? "ready" : gamesError || data ? "error" : gamesLoading ? "loading" : "error";
   const mineState: ListState = hasMineData ? "ready" : mineError || mine ? "error" : mineLoading ? "loading" : "error";
+  const myGames = hasMineData ? mine!.games : [];
+  const continuableGames = myGames.filter((game) => game.status === "active" || game.status === "waiting");
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -91,7 +97,7 @@ export default function Multiplayer() {
                 <div><label className="label">Tempo</label>
                   <select className="input" value={preset} onChange={(e) => setPreset(e.target.value)}>{TIME_PRESETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></div>
                 <div><label className="label">Minha cor</label>
-                  <div className="flex gap-1.5">{[["w", "Brancas"], ["r", "Sorteio"], ["b", "Pretas"]].map(([c, l]) => <button key={c} className={`btn flex-1 ${color === c ? "btn-primary" : ""}`} onClick={() => setColor(c)}>{l}</button>)}</div></div>
+                  <div className="flex gap-1.5">{[["w", "Brancas"], ["r", "Sorteio"], ["b", "Pretas"]].map(([c, l]) => <button key={c} className={`btn flex-1 ${color === c ? "btn-primary" : ""}`} onClick={() => setColorOverride(c as "w" | "b" | "r")}>{l}</button>)}</div></div>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={pub} onChange={(e) => setPub(e.target.checked)} /> Sala pública (aparece na lista)</label>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={rated} onChange={(e) => setRated(e.target.checked)} disabled={me.guest} /> Ranqueada (ELO){me.guest && " — indisponível para convidados"}</label>
                 {err && <p role="alert" className="text-sm text-red-400">{err}</p>}
@@ -107,7 +113,8 @@ export default function Multiplayer() {
         <div className="grid gap-4 xl:grid-cols-2">
           <List title="🟢 Salas abertas" games={hasPublicData ? data!.open : []} action="Entrar" state={publicState} />
           <List title="⚔️ Ao vivo (assista!)" games={hasPublicData ? data!.live : []} action="Assistir" state={publicState} />
-          {me ? <List title="🎮 Minhas partidas" games={hasMineData ? mine!.games : []} action="Abrir" state={mineState} /> : (
+          {me && <List title="▶ Continuar partidas online" games={continuableGames} action="Continuar" state={mineState} description="Cada sala é recarregada do servidor ao abrir; nenhuma posição multiplayer antiga do navegador é restaurada." />}
+          {me ? <List title="🎮 Minhas partidas" games={myGames} action="Abrir" state={mineState} /> : (
             <div className="panel p-3"><h3 className="mb-2 font-bold">🎮 Minhas partidas</h3><p className="muted py-3 text-center text-sm">{meLoading ? "Verificando sessão…" : "Entre para consultar suas partidas."}</p></div>
           )}
           <List title="📼 Últimas finalizadas (replay)" games={hasPublicData ? data!.finished : []} action="Replay" state={publicState} />

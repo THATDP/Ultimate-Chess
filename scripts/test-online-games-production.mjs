@@ -35,9 +35,12 @@ const passwords = { a: randomBytes(24).toString("base64url"), b: randomBytes(24)
 const sessions = {};
 const profiles = {};
 const persistedSessionStores = { a: new Map(), b: new Map() };
-const realtimeClients = new Set();
 const subscriptions = new Set();
+const eventReceivedAt = new WeakMap();
+const moveLatencySamples = [];
 const gameCodes = new Set();
+const tournamentIds = new Set();
+const WAITING_ROOM_TTL_MS = 10 * 60 * 1000;
 let activeGameCode = null;
 let failedPhase = "setup";
 
@@ -85,6 +88,19 @@ async function apiGet(path, actor) {
 async function apiPost(path, body, actor) {
   const result = await callFunction("ultimate-chess-api", path, { method: "POST", body, token: actor?.access_token });
   return { ...result, data: assertResponse(result, 200, `POST ${path}`) };
+}
+
+async function apiNotifications(actor) {
+  const data = await apiGet("/api/notifications", actor);
+  assert.ok(Array.isArray(data.notifications), "authenticated notification route returns an array");
+  assert.ok(Number.isSafeInteger(data.unread) && data.unread >= 0, "authenticated notification route returns an unread count");
+  return data;
+}
+
+async function waitForNotification(actor, label, predicate) {
+  const state = await waitUntil(label, () => apiNotifications(actor),
+    (data) => data.notifications.some(predicate));
+  return state.notifications.find(predicate);
 }
 
 async function loginAs(side) {
@@ -373,7 +389,6 @@ async function newRealtimeWatcher(side, code, suffix) {
   const client = createClient(supabaseUrl, publishableKey, {
     auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
   });
-  realtimeClients.add(client);
   const { error: sessionError } = await client.auth.setSession({
     access_token: sessions[side].access_token,
     refresh_token: sessions[side].refresh_token,
@@ -391,6 +406,7 @@ async function newRealtimeWatcher(side, code, suffix) {
     }, (payload) => {
       if (payload.new?.code !== code) return;
       events.push(payload.new);
+      eventReceivedAt.set(payload.new, performance.now());
       const moves = movesFromRealtimeRow(payload.new);
       for (const waiter of [...waiters]) {
         if (moves && moves.length >= waiter.ply) {
@@ -455,14 +471,23 @@ async function closeAllRealtime() {
     await subscription.client.removeChannel(subscription.channel).catch(() => undefined);
     subscriptions.delete(subscription);
   }
-  for (const client of realtimeClients) await client.auth.signOut({ scope: "local" }).catch(() => undefined);
-  realtimeClients.clear();
+  // These clients are ephemeral and non-persistent. signOut({ scope: "local" }) still revokes
+  // their refresh tokens server-side, invalidating sessions needed by later E2E phases.
 }
 
 async function playAndVerify({ actor, recipient, receiverWatcher, code, move, ply }) {
+  const requestStartedAt = performance.now();
   const result = await apiPost(`/api/games/${code}`, { action: "move", ...move }, actor);
+  const responseReceivedAt = performance.now();
   assert.equal(result.data.ok, true, `ply ${ply} accepted by the server`);
   const event = await receiverWatcher.waitForPly(ply);
+  const realtimeReceivedAt = eventReceivedAt.get(event) ?? performance.now();
+  const latency = {
+    apiRoundTripMs: responseReceivedAt - requestStartedAt,
+    requestToRealtimeMs: realtimeReceivedAt - requestStartedAt,
+  };
+  moveLatencySamples.push(latency);
+  console.log(`ONLINE_MOVE_LATENCY ply=${ply} api_rtt_ms=${latency.apiRoundTripMs.toFixed(1)} request_to_realtime_ms=${latency.requestToRealtimeMs.toFixed(1)}`);
   assert.equal(event.code, code, `Realtime event for ply ${ply} is for the same room`);
   const [senderView, recipientView] = await Promise.all([room(actor, code), room(recipient, code)]);
   assert.equal(senderView.moves.length, ply, `sender sees ply ${ply}`);
@@ -473,20 +498,147 @@ async function playAndVerify({ actor, recipient, receiverWatcher, code, move, pl
   return { senderView, recipientView };
 }
 
+function percentile(values, fraction) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)];
+}
+
+function moveLatencySummary() {
+  const apiRtts = moveLatencySamples.map((sample) => sample.apiRoundTripMs);
+  const realtimeLatencies = moveLatencySamples.map((sample) => sample.requestToRealtimeMs);
+  return `Measured live move latency over ${moveLatencySamples.length} moves: API RTT p50=${percentile(apiRtts, 0.5).toFixed(1)}ms p95=${percentile(apiRtts, 0.95).toFixed(1)}ms; request-to-Realtime p50=${percentile(realtimeLatencies, 0.5).toFixed(1)}ms p95=${percentile(realtimeLatencies, 0.95).toFixed(1)}ms.`;
+}
+
 async function cleanupGame() {
-  if (!activeGameCode || !sessions.a) return;
-  try {
-    const current = await room(sessions.a, activeGameCode);
-    if (current.status === "waiting") {
-      await callFunction("ultimate-chess-api", `/api/games/${activeGameCode}`, {
-        method: "POST", body: { action: "cancel" }, token: sessions.a.access_token,
-      });
-    } else if (current.status === "active") {
-      await callFunction("ultimate-chess-api", `/api/games/${activeGameCode}`, {
-        method: "POST", body: { action: "resign" }, token: sessions.a.access_token,
-      });
-    }
-  } catch { /* The CI emits the unique test prefix so remaining DB rows can be cleaned explicitly. */ }
+  if (!sessions.a) return;
+  for (const code of gameCodes) {
+    try {
+      const current = await room(sessions.a, code);
+      if (current.status === "waiting") {
+        await callFunction("ultimate-chess-api", `/api/games/${code}`, {
+          method: "POST", body: { action: "cancel" }, token: sessions.a.access_token,
+        });
+      } else if (current.status === "active") {
+        await callFunction("ultimate-chess-api", `/api/games/${code}`, {
+          method: "POST", body: { action: "resign" }, token: sessions.a.access_token,
+        });
+      }
+    } catch { /* The CI emits the unique test prefix so remaining DB rows can be cleaned explicitly. */ }
+  }
+}
+
+async function verifyCancellation() {
+  const created = await apiPost("/api/games", {
+    variant: "standard", minutes: 0, inc: 0, isPublic: false, inviteeId: profiles.b.id,
+  }, sessions.a);
+  const code = String(created.data.code ?? "").toUpperCase();
+  assert.match(code, /^[A-F0-9]{32}$/, "a private room was created for the cancellation test");
+  gameCodes.add(code);
+  const [waitingA, waitingB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
+  assert.equal(waitingA.status, "waiting", "the creator sees the waiting room");
+  assert.equal(waitingB.status, "waiting", "the invited user can read the waiting room");
+
+  const forbidden = await callFunction("ultimate-chess-api", `/api/games/${code}`, {
+    method: "POST", body: { action: "cancel" }, token: sessions.b.access_token,
+  });
+  assert.equal(forbidden.response.status, 403, "the invitee cannot cancel the creator's room");
+
+  const cancelled = await apiPost(`/api/games/${code}`, { action: "cancel" }, sessions.a);
+  assert.equal(cancelled.data.ok, true, "the creator can cancel an unjoined room");
+  const [cancelledA, cancelledB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
+  assert.equal(cancelledA.status, "cancelled", "the creator sees the persisted cancelled state");
+  assert.equal(cancelledB.status, "cancelled", "the invitee sees the same cancelled state");
+  assert.match(cancelledA.reason, /cancelada pelo criador/i);
+}
+
+async function verifyTournamentFlow() {
+  const tournament = await apiPost("/api/tournaments", {
+    name: `${testPrefix} cup`, format: "elim", variant: "standard", minutes: 1, inc: 0,
+  }, sessions.a);
+  const id = Number(tournament.data.id);
+  assert.ok(Number.isSafeInteger(id) && id > 0, "the tournament creation returns an ID");
+  tournamentIds.add(id);
+
+  const beforeJoin = await apiGet(`/api/tournaments/${id}`, sessions.a);
+  assert.equal(beforeJoin.tournament.status, "open", "a new elimination tournament is open");
+  assert.equal(beforeJoin.players.length, 1, "the creator is registered automatically");
+  await apiPost(`/api/tournaments/${id}`, { action: "join" }, sessions.b);
+  await waitForNotification(sessions.a, "creator receives the tournament-join notification",
+    (item) => item.kind === "tournament_join" && item.href === `/tournaments/0/?id=${id}`);
+
+  await apiPost(`/api/tournaments/${id}`, { action: "start" }, sessions.a);
+  const started = await apiGet(`/api/tournaments/${id}`, sessions.a);
+  assert.equal(started.tournament.status, "running", "the creator starts the tournament");
+  assert.equal(started.tournament.round, 1, "the first round is committed");
+  assert.equal(started.players.length, 2, "both users are registered");
+  assert.equal(started.matches.length, 1, "two players produce one first-round match");
+  const match = started.matches[0];
+  assert.equal(match.result, "*", "the tournament match is initially unresolved");
+  assert.ok(match.gameCode, "the first-round match has a persisted game");
+  const code = String(match.gameCode).toUpperCase();
+  gameCodes.add(code);
+  const [gameA, gameB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
+  assert.equal(gameA.status, "active", "the first tournament match starts immediately");
+  assert.equal(gameA.code, gameB.code, "both users see the same tournament game");
+  assert.deepEqual(gameA.moves, gameB.moves, "both users see the same initial tournament position");
+  assert.deepEqual(new Set([gameA.white.id, gameA.black.id]), new Set([profiles.a.id, profiles.b.id]));
+  await Promise.all([
+    waitForNotification(sessions.a, "A receives the tournament-started notification",
+      (item) => item.kind === "tournament_started" && item.href === `/tournaments/0/?id=${id}`),
+    waitForNotification(sessions.b, "B receives the tournament-started notification",
+      (item) => item.kind === "tournament_started" && item.href === `/tournaments/0/?id=${id}`),
+  ]);
+
+  await apiPost(`/api/games/${code}`, { action: "resign" }, sessions.a);
+  const [finishedGameA, finishedGameB, finishedTournamentA, finishedTournamentB] = await Promise.all([
+    room(sessions.a, code),
+    room(sessions.b, code),
+    apiGet(`/api/tournaments/${id}`, sessions.a),
+    apiGet(`/api/tournaments/${id}`, sessions.b),
+  ]);
+  assert.equal(finishedGameA.status, "finished", "resignation finishes the tournament match");
+  assert.equal(finishedGameA.status, finishedGameB.status, "both users see the finished match");
+  assert.equal(finishedTournamentA.tournament.status, "finished", "the two-player elimination tournament finalizes");
+  assert.equal(finishedTournamentB.tournament.status, "finished", "the other user sees tournament finalization");
+  assert.equal(finishedTournamentA.tournament.winnerId, profiles.b.id, "the non-resigning player wins the elimination tournament");
+  assert.equal(finishedTournamentA.matches[0].result, finishedGameA.result, "the tournament records the persisted game result");
+  for (const side of ["a", "b"]) {
+    await waitForNotification(sessions[side], `${side.toUpperCase()} receives the tournament match-result notification`,
+      (item) => item.kind === "tournament_match" && item.href === `/tournaments/0/?id=${id}`);
+    await waitForNotification(sessions[side], `${side.toUpperCase()} receives the tournament-finished notification`,
+      (item) => item.kind === "tournament_finished" && item.href === `/tournaments/0/?id=${id}`);
+  }
+}
+
+async function verifyRoomExpiry() {
+  const requestedAt = Date.now();
+  const challenge = await apiPost("/api/social", {
+    action: "challenge", friendId: profiles.b.id, variant: "standard", minutes: 0, inc: 0,
+  }, sessions.a);
+  const code = String(challenge.data.code ?? "").toUpperCase();
+  assert.match(code, /^[A-F0-9]{32}$/, "a private waiting room was created for expiry testing");
+  gameCodes.add(code);
+  const [waitingA, waitingB] = await Promise.all([room(sessions.a, code), room(sessions.b, code)]);
+  assert.equal(waitingA.status, "waiting", "the room is joinable before the ten-minute limit");
+  assert.equal(waitingB.status, "waiting", "the invitee can see the unexpired room");
+
+  const expirationAt = requestedAt + WAITING_ROOM_TTL_MS;
+  if (Date.now() < expirationAt) await new Promise((resolve) => setTimeout(resolve, expirationAt - Date.now()));
+  const deadline = Date.now() + 90_000;
+  let expired = null;
+  while (Date.now() < deadline) {
+    expired = await room(sessions.a, code);
+    if (expired.status === "expired") break;
+    assert.equal(expired.status, "waiting", "only the waiting-room TTL may expire an unjoined room");
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+  }
+  assert.equal(expired?.status, "expired", "the room expires after ten minutes without an opponent");
+  assert.match(expired?.reason ?? "", /expirada ap[oó]s 10 minutos/i);
+  for (const side of ["a", "b"]) {
+    await waitForNotification(sessions[side], `${side.toUpperCase()} receives the expired-room notification`,
+      (item) => item.kind === "game_expired" && item.href === "/multiplayer/");
+  }
 }
 
 async function main() {
@@ -499,12 +651,16 @@ async function main() {
     failedPhase = "create and accept the friendship";
     const add = await apiPost("/api/social", { action: "add", name: usernames.b }, sessions.a);
     assert.equal(add.data.ok, true, "A sent B a friend request");
+    await waitForNotification(sessions.b, "B receives the friend-request notification",
+      (item) => item.kind === "friend_request" && item.href === "/community/");
     const pending = await waitUntil("friend request", () => apiGet("/api/social", sessions.b),
       (data) => Array.isArray(data.incoming) && data.incoming.some((item) => item.player?.id === profiles.a.id));
     const relation = pending.incoming.find((item) => item.player?.id === profiles.a.id);
     assert.ok(Number.isInteger(relation?.relId), "B received A's friend request ID");
     const accepted = await apiPost("/api/social", { action: "accept", relId: relation.relId }, sessions.b);
     assert.equal(accepted.data.ok, true, "B accepted the friend request");
+    await waitForNotification(sessions.a, "A receives the friend-accepted notification",
+      (item) => item.kind === "friend_accepted" && item.href === "/community/");
     await waitUntil("accepted friendship visible to A", () => apiGet("/api/social", sessions.a),
       (data) => Array.isArray(data.friends) && data.friends.some((item) => item.player?.id === profiles.b.id && item.status === "friend"));
 
@@ -513,6 +669,17 @@ async function main() {
     failedPhase = "A creates a friend challenge, B accepts it in the published UI, and both join";
     const { code, activeA, activeB, whiteSide, blackSide } = await createAndJoinFromBrowser(browserSession);
     assert.deepEqual(activeA.moves, activeB.moves);
+
+    failedPhase = "read private-game invite and join notifications through /api/notifications";
+    const gameInviteNotice = await waitForNotification(sessions.b, "B receives the game-invite notification",
+      (item) => item.kind === "game_invite" && item.href === `/multiplayer/room/?code=${code}`);
+    assert.equal(gameInviteNotice.readAt, null, "the new game-invite notification is unread");
+    await waitForNotification(sessions.a, "A receives the game-joined notification",
+      (item) => item.kind === "game_joined" && item.href === `/multiplayer/room/?code=${code}`);
+    await apiPost("/api/notifications", { action: "read", id: gameInviteNotice.id }, sessions.b);
+    const readBack = await apiNotifications(sessions.b);
+    assert.ok(readBack.notifications.find((item) => item.id === gameInviteNotice.id)?.readAt,
+      "the notifications route persists an explicit read action");
 
     failedPhase = "verify authenticated Realtime delivery and reject an out-of-turn move";
     const blackWatcher = await newRealtimeWatcher(blackSide, code, "before-first-move");
@@ -643,11 +810,24 @@ async function main() {
       await assertNoVisibleUiErrors(browserSession.pages[side], `browser ${side.toUpperCase()} at the end of the game`);
     }
 
-    failedPhase = "complete the real two-account online game flow";
+    failedPhase = "verify creator-only cancellation of an unjoined room";
+    await verifyCancellation();
+
+    failedPhase = "complete a two-user elimination tournament and read its notifications";
+    await verifyTournamentFlow();
+
+    await browserSession.close();
+    browserSession = null;
+    await closeAllRealtime();
+
+    failedPhase = "verify ten-minute waiting-room expiry and notifications for both users";
+    await verifyRoomExpiry();
+
+    failedPhase = "complete the real two-account online suite";
     const browserSite = process.env.ONLINE_E2E_SITE_SOURCE === "branch-build"
       ? "current GitHub Pages static build served locally"
       : "published GitHub Pages UI";
-    const summary = `Two distinct Supabase users signed in through the ${browserSite}; friendship; A created a private challenge; B received/accepted it; both joined one board; server rejected an out-of-turn move; eight persisted legal plies; Realtime delivery both ways; actual browser refresh; disconnect/reconnect; UI moves synchronized both ways.`;
+    const summary = `Two distinct Supabase users signed in through the ${browserSite}; friendship and authenticated notifications including read-state updates; invite acceptance and creator-only cancellation; eight persisted legal plies, turn rejection, Realtime delivery both ways, browser refresh and reconnect; two-player elimination tournament start/result/finalization; ten-minute waiting-room expiry and notifications to both users. ${moveLatencySummary()}`;
     console.log(`ONLINE GAMES E2E PASSED: ${summary}`);
     console.log(`::notice title=ONLINE_GAMES_E2E_PASSED::${summary}`);
   } catch (error) {
@@ -662,7 +842,7 @@ async function main() {
     await closeAllRealtime();
     // Include the unique prefix even if a failure happened before creating the game;
     // remove matching rows/users with a targeted Supabase SQL cleanup after the CI run.
-    console.log(`::notice title=ONLINE_GAMES_E2E_CLEANUP::prefix=${testPrefix};users=${usernames.a},${usernames.b};room_count=${gameCodes.size}`);
+    console.log(`::notice title=ONLINE_GAMES_E2E_CLEANUP::prefix=${testPrefix};users=${usernames.a},${usernames.b};room_count=${gameCodes.size};tournament_count=${tournamentIds.size}`);
   }
 }
 

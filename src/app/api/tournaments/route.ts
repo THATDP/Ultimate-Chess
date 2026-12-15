@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { tournaments, tournamentPlayers, players } from "@/db/schema";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { currentPlayer, json, clean } from "@/lib/server/auth";
 import { validVariant } from "@/lib/server/gamesvc";
 
@@ -22,31 +22,37 @@ export async function GET() {
 export async function POST(req: Request) {
   const me = await currentPlayer();
   if (!me) return json({ error: "Entre para criar torneios." }, 401);
-  let b: { name?: string; format?: string; variant?: string; minutes?: number; inc?: number };
+  let body: { name?: string; format?: string; variant?: string; minutes?: number; inc?: number };
   try {
-    b = await req.json();
+    body = await req.json();
   } catch {
     return json({ error: "JSON inválido" }, 400);
   }
-  const name = clean(b.name, 40) || "Torneio";
-  const variant = String(b.variant || "standard");
+  const name = clean(body.name, 40) || "Torneio";
+  const variant = String(body.variant || "standard");
   if (!validVariant(variant)) return json({ error: "Variante inválida." }, 400);
-  const format = b.format === "swiss" ? "swiss" : "elim";
-  const r = await db
-    .insert(tournaments)
-    .values({ name, format, variant, timeBase: Math.round(Math.max(1, Math.min(60, Number(b.minutes) || 5)) * 60000), inc: Math.max(0, Math.min(30, Number(b.inc) || 0)) * 1000, creatorId: me.id, createdAt: Date.now() })
-    .returning();
-  await db.insert(tournamentPlayers).values({ tid: r[0].id, playerId: me.id });
-  return json({ id: r[0].id });
+  const format = body.format === "swiss" ? "swiss" : "elim";
+  const minutes = Math.max(1, Math.min(60, Number(body.minutes) || 5));
+  const inc = Math.max(0, Math.min(30, Number(body.inc) || 0));
+  const result = await db.execute(sql`
+    select public.create_tournament(
+      ${name}::text, ${format}::text, ${variant}::text,
+      ${Math.round(minutes * 60000)}::integer, ${inc * 1000}::integer,
+      ${me.id}::integer, ${Date.now()}::bigint
+    ) as id
+  `);
+  const id = Number(result.rows[0]?.id);
+  if (!Number.isSafeInteger(id) || id < 1) return json({ error: "Não foi possível criar o torneio." }, 500);
+  return json({ id });
 }
 
 export async function DELETE(req: Request) {
   const me = await currentPlayer();
+  if (!me) return json({ error: "Entre para excluir torneios." }, 401);
   const id = Number(new URL(req.url).searchParams.get("id"));
-  if (!me) return json({ error: "Não autenticado" }, 401);
-  const t = (await db.select().from(tournaments).where(eq(tournaments.id, id)).limit(1))[0];
-  if (!t || t.creatorId !== me.id || t.status !== "open") return json({ error: "Não é possível excluir." }, 400);
-  await db.delete(tournamentPlayers).where(eq(tournamentPlayers.tid, id));
-  await db.delete(tournaments).where(eq(tournaments.id, id));
-  return json({ ok: true });
+  if (!Number.isSafeInteger(id) || id < 1) return json({ error: "Torneio inválido." }, 400);
+  const result = await db.execute(sql`select public.delete_tournament(${id}::integer, ${me.id}::integer) as deleted`);
+  return result.rows[0]?.deleted === true
+    ? json({ ok: true })
+    : json({ error: "Só o criador pode excluir um torneio aberto sem partidas ativas." }, 409);
 }

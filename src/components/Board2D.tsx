@@ -1,5 +1,5 @@
 "use client";
-import { useId, type CSSProperties } from "react";
+import { memo, useId, type CSSProperties } from "react";
 import { resolveBoardTheme, resolvePieceSet, GLYPH, PIECE_NAMES, pieceSrc, type PieceSet } from "@/lib/themes";
 import type { Settings } from "@/lib/store";
 
@@ -46,7 +46,7 @@ export function PieceImg({ t, c, set, size }: { t: string; c: "w" | "b"; set: Pi
   );
 }
 
-export default function Board2D(p: BoardProps) {
+function Board2D(p: BoardProps) {
   const { width: W, height: H, settings: s } = p;
   const theme = resolveBoardTheme(s.boardTheme, s.customThemes);
   const set = resolvePieceSet(s.pieceSet, s.customPieceSets);
@@ -141,3 +141,5 @@ export default function Board2D(p: BoardProps) {
     </div>
   );
 }
+
+export default memo(Board2D);

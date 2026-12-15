@@ -57,7 +57,9 @@ export async function POST(req: Request) {
     if (t.id === me.id) return json({ error: "Você não pode adicionar a si mesmo." }, 400);
     const ex = await db.select().from(friends).where(or(and(eq(friends.fromId, me.id), eq(friends.toId, t.id)), and(eq(friends.fromId, t.id), eq(friends.toId, me.id)))).limit(1);
     if (ex[0]) {
-      if (ex[0].status === "pending" && ex[0].toId === me.id) await db.update(friends).set({ status: "accepted" }).where(eq(friends.id, ex[0].id));
+      if (ex[0].status === "pending" && ex[0].toId === me.id) {
+        await db.update(friends).set({ status: "accepted" }).where(eq(friends.id, ex[0].id));
+      }
       return json({ ok: true });
     }
     await db.insert(friends).values({ fromId: me.id, toId: t.id });

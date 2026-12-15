@@ -155,6 +155,60 @@ export const DEFAULT_STATS: Stats = {
 export const useStats = () => useLocal<Stats>("uc.stats", DEFAULT_STATS);
 export const EMPTY_GAMES: SavedGame[] = [];
 export const useSavedGames = () => useLocal<SavedGame[]>("uc.games", EMPTY_GAMES);
+
+export interface RecoverableConfig {
+  variant: string;
+  mode: "ai" | "local";
+  color: "w" | "b" | "r";
+  personaId: string;
+  level: number;
+  min: number;
+  inc: number;
+  startFen?: string;
+}
+export interface RecoverableMove { from?: string; to: string; promo?: string; drop?: string }
+export interface RecoverableGame {
+  version: 1;
+  id: string;
+  createdAt: number;
+  savedAt: number;
+  config: RecoverableConfig;
+  human: "w" | "b" | "both";
+  moves: RecoverableMove[];
+  whiteMs: number;
+  blackMs: number;
+  clockRunning: boolean;
+}
+export const EMPTY_RECOVERABLE_GAMES: RecoverableGame[] = [];
+const MAX_RECOVERABLE_CLOCK_MS = 10_800_000 + 1_000 * 60_000;
+export const useRecoverableGames = () => useLocal<RecoverableGame[]>("uc.recoverable-games", EMPTY_RECOVERABLE_GAMES);
+
+export function isRecoverableGame(value: unknown): value is RecoverableGame {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const game = value as Partial<RecoverableGame>;
+  const config = game.config;
+  const validSquare = (square: unknown) => typeof square === "string" && /^[a-p]\d{1,2}$/.test(square);
+  if (game.version !== 1 || typeof game.id !== "string" || game.id.length < 1 || game.id.length > 80
+      || !Number.isFinite(game.createdAt) || !Number.isFinite(game.savedAt)
+      || (game.human !== "w" && game.human !== "b" && game.human !== "both")
+      || typeof game.clockRunning !== "boolean"
+      || !Number.isFinite(game.whiteMs) || !Number.isFinite(game.blackMs)
+      || (game.whiteMs ?? -1) < 0 || (game.whiteMs ?? Infinity) > MAX_RECOVERABLE_CLOCK_MS
+      || (game.blackMs ?? -1) < 0 || (game.blackMs ?? Infinity) > MAX_RECOVERABLE_CLOCK_MS
+      || !Array.isArray(game.moves) || game.moves.length > 2000 || !config) return false;
+  if (typeof config.variant !== "string" || !config.variant || config.variant.length > 900
+      || (config.mode !== "ai" && config.mode !== "local")
+      || (config.color !== "w" && config.color !== "b" && config.color !== "r")
+      || typeof config.personaId !== "string"
+      || !Number.isInteger(config.level) || (config.level ?? 0) < 1 || (config.level ?? 0) > 5
+      || !Number.isInteger(config.min) || (config.min ?? -1) < 0 || (config.min ?? Infinity) > 180
+      || !Number.isInteger(config.inc) || (config.inc ?? -1) < 0 || (config.inc ?? Infinity) > 60
+      || (config.startFen !== undefined && (typeof config.startFen !== "string" || config.startFen.length > 20_000))) return false;
+  return game.moves.every((move) => Boolean(move) && typeof move === "object"
+    && validSquare(move.to) && (move.from === undefined || validSquare(move.from))
+    && (move.promo === undefined || /^[a-z]$/i.test(move.promo))
+    && (move.drop === undefined || /^[a-z]$/i.test(move.drop)));
+}
 export const EMPTY_PERSONAS: Persona[] = [];
 export const useCustomOpponents = () => useLocal<Persona[]>("uc.opponents", EMPTY_PERSONAS);
 export interface CustomEngine { id: string; name: string; url: string }
