@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import AuthBox from "@/components/AuthBox";
@@ -24,11 +24,25 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
   const { me, loading, refresh } = useMe();
   const [view, setView] = useState<View | null>(null);
   const [err, setErr] = useState("");
-  const [at, setAt] = useState(0);
-  const [now, setNow] = useState(0);
   const [chat, setChat] = useState("");
   const vk = useRef("");
   const [busy, setBusy] = useState(false);
+  const viewRef = useRef<View | null>(null);
+  const clockSyncAt = useRef(0);
+  const syncView = useCallback((next: View) => {
+    viewRef.current = next;
+    clockSyncAt.current = Date.now();
+    setView(next);
+  }, []);
+  const readClock = useCallback((color: "w" | "b") => {
+    const current = viewRef.current;
+    if (!current) return 0;
+    const turn = current.fen.split(" ")[1];
+    const running = current.status === "active" && current.timeBase > 0 && current.moves.length >= 2;
+    const elapsed = running && turn === color ? Math.max(0, Date.now() - clockSyncAt.current) : 0;
+    return (color === "w" ? current.whiteMs : current.blackMs) - elapsed;
+  }, []);
+  const clockReaders = useMemo(() => ({ w: () => readClock("w"), b: () => readClock("b") }), [readClock]);
 
   useEffect(() => {
     if (!ONLINE_ENABLED || !code) return;
@@ -39,13 +53,12 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
       const r = await api<View>(`/api/games/${code}?v=${vk.current}`);
       if (stop) return;
       if (r.error) setErr(r.error);
-      else { setView(r as View); setAt(Date.now()); setErr(""); }
+      else { syncView(r as View); setErr(""); }
     };
     void load();
     const t = setInterval(load, 1000);
-    const t2 = setInterval(() => setNow(Date.now()), 250);
-    return () => { stop = true; clearInterval(t); clearInterval(t2); };
-  }, [code, me?.id]);
+    return () => { stop = true; clearInterval(t); };
+  }, [code, me?.id, syncView]);
 
   const game = useMemo(() => {
     if (!view) return null;
@@ -55,6 +68,18 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
       return g;
     } catch { return null; }
   }, [view?.moves.length, view?.startFen, view?.variant]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const act = useCallback(async (action: string, extra: object = {}) => {
+    setBusy(true);
+    const r = await api("/api/games/" + code, { action, ...extra });
+    setBusy(false);
+    if (r.error) setErr(r.error); else setErr("");
+    const v = await api<View>(`/api/games/${code}?v=${vk.current}`);
+    if (!v.error) syncView(v as View);
+  }, [code, syncView]);
+  const onMove = useCallback((m: { from?: string; to: string; promo?: string; drop?: string }) => {
+    void act("move", m);
+  }, [act]);
 
   if (!ONLINE_ENABLED) return (
     <div className="panel mx-auto max-w-2xl p-6 text-center">
@@ -67,18 +92,7 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
   if (err && !view) return <div className="panel mx-auto max-w-lg p-6 text-center"><p className="mb-3">{err}</p><Link className="btn" href="/multiplayer">← Lobby</Link></div>;
   if (!view || !game) return <p className="p-6">Conectando à partida…</p>;
 
-  const act = async (action: string, extra: object = {}) => {
-    setBusy(true);
-    const r = await api("/api/games/" + code, { action, ...extra });
-    setBusy(false);
-    if (r.error) setErr(r.error); else setErr("");
-    const v = await api<View>(`/api/games/${code}?v=${vk.current}`);
-    if (!v.error) { setView(v as View); setAt(Date.now()); }
-  };
   const turn = game.turn();
-  const running = view.status === "active" && view.timeBase > 0 && view.moves.length >= 2;
-  const el = running ? Math.max(0, now - at) : 0;
-  const ms = { w: view.whiteMs - (running && turn === "w" ? el : 0), b: view.blackMs - (running && turn === "b" ? el : 0) };
   const orientation = view.me === "b" ? "b" : "w";
   const bottom = orientation, top = bottom === "w" ? "b" : "w";
   const pl = (c: "w" | "b") => (c === "w" ? view.white : view.black);
@@ -125,9 +139,9 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
         version={view.moves.length}
         orientation={orientation}
         canMove={canMove}
-        onMove={(m) => act("move", m)}
-        top={<Clock ms={view.timeBase ? ms[top] : null} active={!finished && turn === top} label={label(top)} />}
-        bottom={<Clock ms={view.timeBase ? ms[bottom] : null} active={!finished && turn === bottom} label={label(bottom)} />}
+        onMove={onMove}
+        top={<Clock ms={view.timeBase ? 0 : null} active={!finished && turn === top} label={label(top)} getMs={view.timeBase ? clockReaders[top] : undefined} />}
+        bottom={<Clock ms={view.timeBase ? 0 : null} active={!finished && turn === bottom} label={label(bottom)} getMs={view.timeBase ? clockReaders[bottom] : undefined} />}
         side={
           <>
             <div className="panel p-3">

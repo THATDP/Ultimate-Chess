@@ -32,11 +32,34 @@ const fmt = (ms: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
-export function Clock({ ms, active, label }: { ms: number | null; active: boolean; label: ReactNode }) {
+export function Clock({ ms, active, label, getMs }: { ms: number | null; active: boolean; label: ReactNode; getMs?: () => number }) {
+  const [, refresh] = useState(0);
+  const hasTime = ms !== null;
+  useEffect(() => {
+    if (!hasTime || !active || !getMs) return;
+    let timer = 0;
+    let last = fmt(getMs());
+    const update = () => {
+      const current = Math.max(0, getMs());
+      const next = fmt(current);
+      if (next !== last) {
+        last = next;
+        refresh((value) => value + 1);
+      }
+      const untilSecond = current > 0 ? current % 1000 || 1000 : 1000;
+      timer = window.setTimeout(update, Math.max(16, untilSecond));
+    };
+    const current = Math.max(0, getMs());
+    const untilSecond = current > 0 ? current % 1000 || 1000 : 1000;
+    timer = window.setTimeout(update, Math.max(16, untilSecond));
+    return () => window.clearTimeout(timer);
+  }, [hasTime, active, getMs]);
+
+  const current = ms !== null && getMs ? getMs() : ms;
   return (
     <div className={`my-1 flex items-center justify-between rounded-xl border px-3 py-1.5 ${active ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-[var(--border)] bg-white/5"}`}>
       <span className="text-sm font-semibold">{label}</span>
-      {ms !== null && <span className={`font-mono text-xl ${ms < 15000 ? "text-red-400" : ""}`}>{fmt(ms)}</span>}
+      {current !== null && <span className={`font-mono text-xl ${current < 15000 ? "text-red-400" : ""}`}>{fmt(current)}</span>}
     </div>
   );
 }
@@ -84,11 +107,18 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
   const [info, setInfo] = useState("");
   const [err, setErr] = useState("");
   const [forced, setForced] = useState<{ result: string; reason: string } | null>(null);
-  const [disp, setDisp] = useState({ w: 0, b: 0 });
+  const [moveOutcome, setMoveOutcome] = useState<{ version: number; status: ReturnType<GameLike["status"]> } | null>(null);
   const [flip, setFlip] = useState(false);
   const [hint, setHint] = useState<[string, string] | null>(null);
   const [msg, setMsg] = useState("");
   const clock = useRef({ w: 0, b: 0, last: 0, on: false });
+  const gameRef = useRef<GameLike | null>(null);
+  const readClock = useCallback((color: "w" | "b") => {
+    const current = clock.current;
+    const running = current.on && gameRef.current?.turn() === color;
+    return current[color] - (running ? Date.now() - current.last : 0);
+  }, []);
+  const clockReaders = useMemo(() => ({ w: () => readClock("w"), b: () => readClock("b") }), [readClock]);
   const token = useRef(0);
   const saved = useRef(false);
   const timed = cfg.min > 0;
@@ -102,6 +132,7 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
       setActiveConfig(config);
       token.current++;
       saved.current = false;
+      gameRef.current = g;
       setGame(g);
       setHuman(h);
       setVersion((v) => v + 1);
@@ -112,7 +143,6 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
       setMsg("");
       setFlip(false);
       clock.current = { w: cfg.min * 60000, b: cfg.min * 60000, last: Date.now(), on: timed };
-      setDisp({ w: cfg.min * 60000, b: cfg.min * 60000 });
       if (s.sounds) playSound("start", s.volume);
     } catch (e) {
       setErr("Não foi possível iniciar: " + (e as Error).message);
@@ -125,7 +155,12 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
     return () => window.clearTimeout(timer);
   }, [autoStart, game, start]);
 
-  const status = game ? forced ? { over: true, result: forced.result, reason: forced.reason } : game.status() : null;
+  const status = useMemo(() => {
+    if (!game) return null;
+    if (forced) return { over: true, result: forced.result, reason: forced.reason };
+    if (moveOutcome?.version === version) return moveOutcome.status;
+    return game.status();
+  }, [game, forced, moveOutcome, version]);
   const over = !!status?.over;
   const turn = game?.turn() ?? "w";
 
@@ -138,8 +173,8 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
       const el = Date.now() - c.last;
       const t0 = game.turn();
       const rem = (t0 === "w" ? c.w : c.b) - el;
-      setDisp({ w: t0 === "w" ? rem : c.w, b: t0 === "b" ? rem : c.b });
       if (rem <= 0) {
+        c[t0] = rem;
         c.on = false;
         setForced({ result: t0 === "w" ? "0-1" : "1-0", reason: "Tempo esgotado" });
       }
@@ -153,7 +188,6 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
     const now = Date.now();
     c[mover] = c[mover] - (now - c.last) + cfg.inc * 1000;
     c.last = now;
-    setDisp({ w: c.w, b: c.b });
   };
 
   const doMove = useCallback(
@@ -163,11 +197,16 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
       const r = game.play(m);
       if (!r) return false;
       applyClock(mover);
+      if (clock.current.on) {
+        const nextStatus = game.status();
+        setMoveOutcome({ version: version + 1, status: nextStatus });
+        if (nextStatus.over) clock.current.on = false;
+      }
       setHint(null);
       setVersion((v) => v + 1);
       return true;
     },
-    [game, cfg.inc], // eslint-disable-line react-hooks/exhaustive-deps
+    [game, cfg.inc, version], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   // IA joga
@@ -358,8 +397,8 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
         onMove={doMove}
         onFlip={() => setFlip((f) => !f)}
         arrows={hint ? [hint] : undefined}
-        top={<Clock ms={timed ? disp[topColor] : null} active={!over && turn === topColor} label={<>{nameOf(topColor)} {thinking && topColor !== human && <span className="ml-1 animate-pulse text-xs opacity-70">pensando…</span>}</>} />}
-        bottom={<Clock ms={timed ? disp[bottomColor] : null} active={!over && turn === bottomColor} label={nameOf(bottomColor)} />}
+        top={<Clock ms={timed ? 0 : null} active={!over && turn === topColor} label={<>{nameOf(topColor)} {thinking && topColor !== human && <span className="ml-1 animate-pulse text-xs opacity-70">pensando…</span>}</>} getMs={timed ? clockReaders[topColor] : undefined} />}
+        bottom={<Clock ms={timed ? 0 : null} active={!over && turn === bottomColor} label={nameOf(bottomColor)} getMs={timed ? clockReaders[bottomColor] : undefined} />}
         side={
           <div className="panel p-3">
             <div className="mb-2 flex items-center justify-between">
@@ -381,7 +420,7 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
               <button className="btn" onClick={askHint} disabled={game.variantId !== "standard" || over || !canMove}>💡 Dica</button>
               <button className="btn" onClick={offerDraw} disabled={over}>🤝 Empate</button>
               <button className="btn btn-danger" onClick={resign} disabled={over}>🏳 Abandonar</button>
-              <button className="btn col-span-2" onClick={() => { token.current++; setActiveConfig(null); setGame(null); setThinking(false); }}>Nova partida / configurar</button>
+              <button className="btn col-span-2" onClick={() => { token.current++; clock.current.on = false; gameRef.current = null; setActiveConfig(null); setGame(null); setThinking(false); }}>Nova partida / configurar</button>
             </div>
           </div>
         }

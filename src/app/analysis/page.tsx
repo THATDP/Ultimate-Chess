@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Chess } from "chess.js";
 import Board2D from "@/components/Board2D";
 import { ClassicGame, loadPgnGame } from "@/lib/game";
@@ -26,23 +26,48 @@ export default function Analysis() {
   const [prog, setProg] = useState(0);
   const [err, setErr] = useState("");
   const stopRef = useRef(false);
+  const pendingLive = useRef<InfoLine[]>([]);
+  const liveTimer = useRef<number | null>(null);
+  const clearLive = useCallback(() => {
+    if (liveTimer.current !== null) window.clearTimeout(liveTimer.current);
+    liveTimer.current = null;
+    pendingLive.current = [];
+    setLive([]);
+  }, []);
+  const publishLive = useCallback((info: InfoLine[]) => {
+    pendingLive.current = info;
+    if (liveTimer.current !== null) return;
+    liveTimer.current = window.setTimeout(() => {
+      liveTimer.current = null;
+      setLive(pendingLive.current);
+    }, 100);
+  }, []);
+  const flushLive = useCallback(() => {
+    if (liveTimer.current !== null) window.clearTimeout(liveTimer.current);
+    liveTimer.current = null;
+    setLive(pendingLive.current);
+  }, []);
 
-  const load = (t: string) => {
+  useEffect(() => () => {
+    if (liveTimer.current !== null) window.clearTimeout(liveTimer.current);
+  }, []);
+
+  const load = useCallback((t: string) => {
     try {
       const x = t.trim();
       const g = /^[rnbqkpRNBQKP1-8/]+ [wb] /.test(x) ? new ClassicGame(x) : loadPgnGame(x);
-      setGame(g); setIdx(0); setEvals([]); setLive([]); setErr("");
+      setGame(g); setIdx(0); setEvals([]); clearLive(); setErr("");
     } catch (e) {
       setErr("Não foi possível ler o PGN/FEN: " + (e as Error).message);
     }
-  };
+  }, [clearLive]);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const imp = readLocal<string>("uc.import", "");
       if (imp) { setText(imp); load(imp); writeLocal("uc.import", ""); } else load(SAMPLE);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [load]);
 
   const fens = useMemo(() => (game ? [game.startFen(), ...game.history().map((h) => h.fen)] : []), [game]);
   const ucis = useMemo(() => (game ? game.c.history({ verbose: true }).map((m) => m.from + m.to + (m.promotion || "")) : []), [game]);
@@ -74,9 +99,9 @@ export default function Analysis() {
   };
   const analyzePos = async () => {
     if (!game) return;
-    setBusy("pos"); setErr(""); setLive([]);
-    try { await eng().go(fens[idx], { depth: Math.max(depth, 14), multipv: mpv, onInfo: setLive }); } catch (x) { setErr("Erro do motor: " + (x as Error).message); }
-    setBusy("");
+    setBusy("pos"); setErr(""); clearLive();
+    try { await eng().go(fens[idx], { depth: Math.max(depth, 14), multipv: mpv, onInfo: publishLive }); } catch (x) { setErr("Erro do motor: " + (x as Error).message); }
+    finally { flushLive(); setBusy(""); }
   };
 
   const stats = useMemo(() => {

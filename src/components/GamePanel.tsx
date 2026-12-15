@@ -52,6 +52,7 @@ function Pocket({ pockets, c, enabled, drop, onToggle, set }: {
 
 export default function GamePanel(p: PanelProps) {
   const { game, version } = p;
+  const onMove = p.onMove;
   const [s, setS] = useSettings();
   const [promo, setPromo] = useState<{ from: string; to: string; opts: string[] } | null>(null);
   const [review, setReview] = useState<number | null>(null);
@@ -79,7 +80,7 @@ export default function GamePanel(p: PanelProps) {
   const pieces = useMemo(() => shown.pieces(), [shown, version]); // eslint-disable-line react-hooks/exhaustive-deps
   const turn = shown.turn();
   const lastItem = live ? hist[hist.length - 1] : review && review > 0 ? hist[review - 1] : undefined;
-  const lastMove: [string, string] | null = lastItem?.from ? [lastItem.from, lastItem.to] : lastItem ? [lastItem.to, lastItem.to] : null;
+  const lastMove = useMemo<[string, string] | null>(() => lastItem?.from ? [lastItem.from, lastItem.to] : lastItem ? [lastItem.to, lastItem.to] : null, [lastItem]);
   const checkSq = useMemo(() => {
     try {
       if (!shown.inCheck()) return null;
@@ -88,10 +89,15 @@ export default function GamePanel(p: PanelProps) {
       return null;
     }
   }, [shown, pieces, turn, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pockets = useMemo(() => shown.pockets(), [shown, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const checks = useMemo(() => game.checks?.(), [game, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const targets: Record<string, "move" | "capture"> = {};
-  if (sel) for (const m of legal) if (m.from === sel) targets[m.to] = m.capture ? "capture" : "move";
-  if (drop) for (const m of legal) if (m.drop === drop) targets[m.to] = "move";
+  const targets = useMemo(() => {
+    const result: Record<string, "move" | "capture"> = {};
+    if (sel) for (const m of legal) if (m.from === sel) result[m.to] = m.capture ? "capture" : "move";
+    if (drop) for (const m of legal) if (m.drop === drop) result[m.to] = "move";
+    return result;
+  }, [legal, sel, drop]);
 
   const prevLen = useRef(hist.length);
   useEffect(() => {
@@ -103,13 +109,13 @@ export default function GamePanel(p: PanelProps) {
     prevLen.current = hist.length;
   }, [hist.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const submit = (m: { from?: string; to: string; promo?: string; drop?: string }) => {
+  const submit = useCallback((m: { from?: string; to: string; promo?: string; drop?: string }) => {
     setSel(null);
     setDrop(null);
     setPromo(null);
-    p.onMove(m);
-  };
-  const tryMove = (from: string, to: string) => {
+    onMove(m);
+  }, [setSel, setDrop, onMove]);
+  const tryMove = useCallback((from: string, to: string) => {
     const cands = legal.filter((m) => m.from === from && m.to === to);
     if (!cands.length) return false;
     const promos = cands.filter((m) => m.promo).map((m) => m.promo!);
@@ -118,8 +124,8 @@ export default function GamePanel(p: PanelProps) {
       else setPromo({ from, to, opts: promos });
     } else submit({ from, to });
     return true;
-  };
-  const onSquare = (sq: string) => {
+  }, [legal, s.autoQueen, submit]);
+  const onSquare = useCallback((sq: string) => {
     if (!live || !p.canMove) return;
     if (drop) {
       if (legal.some((m) => m.drop === drop && m.to === sq)) return submit({ to: sq, drop });
@@ -130,7 +136,10 @@ export default function GamePanel(p: PanelProps) {
     const pc = pieces.find((x) => x.sq === sq);
     if (pc && pc.c === turn && legal.some((m) => m.from === sq)) setSel(sel === sq ? null : sq);
     else setSel(null);
-  };
+  }, [live, p.canMove, drop, legal, submit, setDrop, sel, tryMove, pieces, turn, setSel]);
+  const onDrop = useCallback((from: string, to: string) => {
+    if (live && p.canMove) tryMove(from, to);
+  }, [live, p.canMove, tryMove]);
 
   // atalhos
   useEffect(() => {
@@ -151,8 +160,6 @@ export default function GamePanel(p: PanelProps) {
 
   const set = resolvePieceSet(s.pieceSet, s.customPieceSets);
   const scen = SCENARIO_MAP[s.scenario] || SCENARIO_MAP.minimalista;
-  const pockets = shown.pockets();
-  const checks = game.checks?.();
   const download = () => {
     const blob = new Blob([game.pgn()], { type: "application/x-chess-pgn" });
     const a = document.createElement("a");
@@ -161,16 +168,19 @@ export default function GamePanel(p: PanelProps) {
     a.click();
   };
   const copy = (t: string) => navigator.clipboard?.writeText(t);
-  const rows: { n: number; w?: number; b?: number }[] = [];
-  const startBlack = game.startFen().split(" ")[1] === "b";
-  hist.forEach((h, i) => {
-    const idx = i + (startBlack ? 1 : 0);
-    const n = Math.floor(idx / 2) + 1;
-    let r = rows.find((x) => x.n === n);
-    if (!r) rows.push((r = { n }));
-    if (idx % 2 === 0) r.w = i + 1;
-    else r.b = i + 1;
-  });
+  const startBlack = useMemo(() => game.startFen().split(" ")[1] === "b", [game]);
+  const rows = useMemo(() => {
+    const byNumber = new Map<number, { n: number; w?: number; b?: number }>();
+    hist.forEach((_h, i) => {
+      const idx = i + (startBlack ? 1 : 0);
+      const n = Math.floor(idx / 2) + 1;
+      let row = byNumber.get(n);
+      if (!row) byNumber.set(n, (row = { n }));
+      if (idx % 2 === 0) row.w = i + 1;
+      else row.b = i + 1;
+    });
+    return [...byNumber.values()];
+  }, [hist, startBlack]);
   const cur = live ? hist.length : review!;
 
   return (
@@ -183,7 +193,7 @@ export default function GamePanel(p: PanelProps) {
             {s.mode3d ? (
               <Board3D width={game.width} height={game.height} pieces={pieces} orientation={orientation} selected={sel} targets={targets} lastMove={lastMove} checkSq={checkSq} blocked={game.blocked} hazards={game.hazards} onSquare={onSquare} settings={s} view={view} />
             ) : (
-              <Board2D width={game.width} height={game.height} pieces={pieces} orientation={orientation} selected={sel} targets={targets} lastMove={lastMove} checkSq={checkSq} blocked={game.blocked} hazards={game.hazards} onSquare={onSquare} onDrop={(f, t) => { if (live && p.canMove) tryMove(f, t); }} movableColor={live && p.canMove ? turn : null} arrows={p.arrows} settings={s} />
+              <Board2D width={game.width} height={game.height} pieces={pieces} orientation={orientation} selected={sel} targets={targets} lastMove={lastMove} checkSq={checkSq} blocked={game.blocked} hazards={game.hazards} onSquare={onSquare} onDrop={onDrop} movableColor={live && p.canMove ? turn : null} arrows={p.arrows} settings={s} />
             )}
           </div>
         </div>

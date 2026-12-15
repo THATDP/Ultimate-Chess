@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { resolveBoardTheme, resolvePieceSet, SCENARIO_MAP } from "@/lib/themes";
@@ -83,7 +83,7 @@ function buildPiece(t: string, c: "w" | "b", mat: THREE.Material): THREE.Group {
 
 interface Entry { t: string; c: "w" | "b"; obj: THREE.Group }
 
-export default function Board3D(props: Props) {
+function Board3D(props: Props) {
   const mount = useRef<HTMLDivElement>(null);
   const st = useRef<{ sync: (p: Props) => void; view: (v: CamView, o: "w" | "b") => void } | null>(null);
   const propsRef = useRef(props);
@@ -178,6 +178,11 @@ export default function Board3D(props: Props) {
     const mats = { w: matFor(set.mat, "w"), b: matFor(set.mat, "b") };
     let entries = new Map<string, Entry>();
     const tweens: { obj: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; t0: number; dur: number; hop: boolean; fade?: boolean; done?: () => void }[] = [];
+    let raf = 0;
+    let renderFrame: (now: number) => void = () => {};
+    const invalidate = () => {
+      if (!raf) raf = requestAnimationFrame(renderFrame);
+    };
 
     const place = (o: THREE.Object3D, sq: string) => {
       const { f, r } = sqPos(sq);
@@ -262,6 +267,7 @@ export default function Board3D(props: Props) {
         mk.position.set(px(f), 0.05, pz(r));
         markers.add(mk);
       });
+      invalidate();
     };
 
     const view = (v: CamView, o: "w" | "b") => {
@@ -275,10 +281,9 @@ export default function Board3D(props: Props) {
       camera.position.copy(pos);
       controls.target.set(0, 0, 0);
       controls.update();
+      invalidate();
     };
     st.current = { sync, view };
-    view(propsRef.current.view, propsRef.current.orientation);
-    sync(propsRef.current);
 
     // interação
     const ray = new THREE.Raycaster();
@@ -313,13 +318,11 @@ export default function Board3D(props: Props) {
       renderer.setSize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      invalidate();
     };
-    resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(el);
-    let raf = 0;
-    const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
+    renderFrame = (now: number) => {
+      raf = 0;
+      let hasTweens = false;
       for (let i = tweens.length - 1; i >= 0; i--) {
         const tw = tweens[i];
         const k = Math.min(1, (now - tw.t0) / tw.dur);
@@ -333,14 +336,21 @@ export default function Board3D(props: Props) {
           if (tw.fade) tw.obj.scale.setScalar(tw.to.x);
           tweens.splice(i, 1);
           tw.done?.();
-        }
+        } else hasTweens = true;
       }
       controls.update();
       renderer.render(scene, camera);
+      if (hasTweens) invalidate();
     };
-    raf = requestAnimationFrame(loop);
+    controls.addEventListener("change", invalidate);
+    const ro = new ResizeObserver(resize);
+    ro.observe(el);
+    resize();
+    view(propsRef.current.view, propsRef.current.orientation);
+    sync(propsRef.current);
     return () => {
       cancelAnimationFrame(raf);
+      controls.removeEventListener("change", invalidate);
       ro.disconnect();
       renderer.domElement.removeEventListener("pointerdown", onDown);
       renderer.domElement.removeEventListener("pointerup", onUp);
@@ -375,3 +385,5 @@ export default function Board3D(props: Props) {
 
   return <div ref={mount} style={{ width: "100%", borderRadius: 14, overflow: "hidden", boxShadow: "0 24px 60px rgba(0,0,0,.45)" }} />;
 }
+
+export default memo(Board3D);
