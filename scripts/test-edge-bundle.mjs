@@ -8,10 +8,13 @@ const apiDir = path.join(root, "supabase/functions/ultimate-chess-api");
 const authDir = path.join(root, "supabase/functions/username-auth");
 const apiBundlePath = path.join(apiDir, ".generated.js");
 const authBundlePath = path.join(authDir, ".generated.js");
+const deployApiBundlePath = path.join(root, "supabase/deploy/ultimate-chess-api.bundle.js");
 const apiRuntimePath = path.join(apiDir, `.runtime-probe-${process.pid}.mjs`);
 const authRuntimePath = path.join(authDir, `.runtime-probe-${process.pid}.mjs`);
 const apiBundle = readFileSync(apiBundlePath, "utf8");
 const authBundle = readFileSync(authBundlePath, "utf8");
+const deployApiBundle = readFileSync(deployApiBundlePath, "utf8");
+assert.equal(deployApiBundle, apiBundle, "the committed deploy bundle must match the current API entrypoint build exactly");
 
 function prepareBundleForLocalSmoke(bundle, name) {
   const sdkImport = bundle.match(/^import\s*\{\s*createClient(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*\}\s*from\s*["']npm:@supabase\/supabase-js@2["'];\s*/);

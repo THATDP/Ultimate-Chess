@@ -1,5 +1,6 @@
 import { build } from "esbuild";
 import assert from "node:assert/strict";
+import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +9,8 @@ const entry = path.join(root, "supabase/functions/ultimate-chess-api/index.ts");
 const outfile = path.join(root, "supabase/functions/ultimate-chess-api/.generated.js");
 const authEntry = path.join(root, "supabase/functions/username-auth/index.ts");
 const authOutfile = path.join(root, "supabase/functions/username-auth/.generated.js");
+const deployBundleDir = path.join(root, "supabase/deploy");
+const deployApiBundle = path.join(deployBundleDir, "ultimate-chess-api.bundle.js");
 const sdkImport = "npm:@supabase/supabase-js@2";
 
 function assertExpectedSdkImport(label, result) {
@@ -46,4 +49,7 @@ const [apiBuild, authBuild] = await Promise.all([
 assertExpectedSdkImport("ultimate-chess-api", apiBuild);
 assertExpectedSdkImport("username-auth", authBuild);
 
-console.log(`Direct ESM Supabase Edge Function bundles written to ${path.relative(root, outfile)} and ${path.relative(root, authOutfile)}; no dynamic loader was generated.`);
+mkdirSync(deployBundleDir, { recursive: true });
+copyFileSync(outfile, deployApiBundle);
+
+console.log(`Direct ESM Supabase Edge Function bundles written to ${path.relative(root, outfile)}, ${path.relative(root, authOutfile)}, and deployable ${path.relative(root, deployApiBundle)}; no dynamic loader was generated.`);
