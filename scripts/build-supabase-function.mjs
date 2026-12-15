@@ -17,12 +17,6 @@ await Promise.all([
     format: "esm",
     target: "es2022",
     external: ["npm:@supabase/supabase-js@2"],
-    plugins: [{
-      name: "deno-npm-imports",
-      setup(buildContext) {
-        buildContext.onResolve({ filter: /^chess\.js$/ }, () => ({ path: "npm:chess.js@1.4.0", external: true }));
-      },
-    }],
     minify: true,
     legalComments: "none",
   }),
