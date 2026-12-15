@@ -77,6 +77,7 @@ function realtimeTables(url: string): string[] {
   if (url.startsWith("/api/games")) return ["games", "chat"];
   if (url.startsWith("/api/social")) return ["friends", "chat", "games"];
   if (url.startsWith("/api/creations")) return ["creations"];
+  if (url.startsWith("/api/notifications")) return ["notifications"];
   if (url.startsWith("/api/tournaments")) return ["tournaments", "tournament_players", "tournament_matches", "games"];
   return [];
 }
@@ -104,8 +105,19 @@ export function usePoll<T>(url: string | null, ms: number) {
 
     let stopped = false;
     let inFlight = false;
+    let refreshPending = false;
+    let triggerTimer: number | null = null;
     const tick = async () => {
-      if (stopped || inFlight) return;
+      if (stopped) return;
+      if (document.hidden) {
+        refreshPending = true;
+        return;
+      }
+      if (inFlight) {
+        refreshPending = true;
+        return;
+      }
+      refreshPending = false;
       inFlight = true;
       try {
         const response = await api<T>(url);
@@ -125,16 +137,31 @@ export function usePoll<T>(url: string | null, ms: number) {
         }));
       } finally {
         inFlight = false;
+        if (refreshPending && !document.hidden && !stopped) {
+          refreshPending = false;
+          void tick();
+        }
       }
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden) void tick();
     };
 
     pollRef.current = tick;
     void tick();
     const interval = window.setInterval(() => { void tick(); }, ms);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const scheduleRefresh = () => {
+      if (triggerTimer !== null) window.clearTimeout(triggerTimer);
+      triggerTimer = window.setTimeout(() => {
+        triggerTimer = null;
+        void tick();
+      }, 75);
+    };
     const tables = realtimeTables(url);
     const channel = supabase && tables.length
       ? tables.reduce(
-          (current, table) => current.on("postgres_changes", { event: "*", schema: "public", table }, () => { void tick(); }),
+          (current, table) => current.on("postgres_changes", { event: "*", schema: "public", table }, scheduleRefresh),
           supabase.channel(`api-watch:${encodeURIComponent(url)}`),
         )
       : null;
@@ -142,6 +169,8 @@ export function usePoll<T>(url: string | null, ms: number) {
     return () => {
       stopped = true;
       window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (triggerTimer !== null) window.clearTimeout(triggerTimer);
       if (pollRef.current === tick) pollRef.current = null;
       if (channel && supabase) void supabase.removeChannel(channel);
     };

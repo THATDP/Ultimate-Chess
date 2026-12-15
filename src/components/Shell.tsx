@@ -5,6 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useSettings } from "@/lib/store";
 import { contrastText, DARK_APP_COLORS, LIGHT_APP_COLORS, resolveAppTheme } from "@/lib/themes";
 import { useMe } from "@/lib/api";
+import NotificationBell from "@/components/NotificationBell";
 
 const FONTS = {
   system: 'ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif',
@@ -95,6 +96,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         <button className="btn" onClick={() => setOpen(!open)} aria-label="Menu">{open ? "✕" : "☰"}</button>
       </header>
       {open && <div className="fixed inset-x-0 bottom-0 top-[57px] z-30 overflow-y-auto bg-[var(--panel)] lg:hidden">{nav}</div>}
+      <div className="fixed right-3 top-[64px] z-50 lg:top-3"><NotificationBell playerId={me?.id ?? null} /></div>
       <main className="page min-w-0 px-3 py-5 sm:px-6 lg:px-8">{children}</main>
     </div>
   );

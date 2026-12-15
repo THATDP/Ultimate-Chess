@@ -1,9 +1,10 @@
 import { db } from "@/db";
 import { games, chat } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { currentPlayer, json, clean } from "@/lib/server/auth";
-import { viewGame, applyServerMove, finishGame } from "@/lib/server/gamesvc";
+import { viewGame, applyServerMove, finishGame, expireWaitingRooms, remaining } from "@/lib/server/gamesvc";
 import { canAccessGame } from "@/lib/game-access";
+import { isUnjoinedRoomExpired, WAITING_ROOM_TTL_MS } from "@/lib/game-lifecycle";
 
 export const dynamic = "force-dynamic";
 type Ctx = { params: Promise<{ code: string }> };
@@ -49,23 +50,47 @@ export async function POST(req: Request, { params }: Ctx) {
     return json({ ok: true });
   }
   if (act === "join") {
-    if (row.status !== "waiting") return json({ error: "A partida já começou." }, 409);
+    if (row.status !== "waiting") return json({ error: "A partida já começou ou expirou." }, 409);
+    if (isUnjoinedRoomExpired(row, Date.now())) {
+      await expireWaitingRooms();
+      return json({ error: "A sala expirou após 10 minutos sem adversário." }, 409);
+    }
     if (row.creatorId === me.id) return json({ error: "Você criou esta partida; aguarde um adversário." }, 400);
     if (row.inviteeId && row.inviteeId !== me.id) return json({ error: "Convite destinado a outro jogador." }, 403);
-    const set = row.whiteId ? { blackId: me.id } : { whiteId: me.id };
+    const whiteSlot = !row.whiteId;
     const now = Date.now();
-    const u = await db.update(games).set({ ...set, status: "active", lastMoveAt: now, rated: row.rated && !me.guest }).where(eq(games.id, row.id)).returning();
-    return json({ ok: true, joined: !!u[0] });
+    const joinCutoff = now - WAITING_ROOM_TTL_MS;
+    const joined = await db.update(games).set({
+      ...(whiteSlot ? { whiteId: me.id } : { blackId: me.id }),
+      status: "active", lastMoveAt: now, rated: row.rated && !me.guest,
+      revision: sql`${games.revision} + 1`,
+    }).where(and(
+      eq(games.id, row.id), eq(games.status, "waiting"), eq(games.revision, row.revision), gt(games.createdAt, joinCutoff),
+      whiteSlot ? isNull(games.whiteId) : isNull(games.blackId),
+    )).returning({ id: games.id });
+    if (!joined[0]) return json({ error: "Outro jogador entrou antes de você." }, 409);
+    return json({ ok: true, joined: true });
   }
   if (act === "cancel") {
-    if (row.status === "waiting" && row.creatorId === me.id) {
-      await db.delete(games).where(eq(games.id, row.id));
-      return json({ ok: true });
+    if (row.status !== "waiting" || row.creatorId !== me.id || (row.whiteId !== null && row.blackId !== null)) {
+      return json({ error: "Só o criador pode cancelar uma sala ainda sem adversário." }, 403);
     }
-    return json({ error: "Não é possível cancelar." }, 400);
+    const cancelled = await db.update(games).set({
+      status: "cancelled", result: "*", reason: "Sala cancelada pelo criador", drawOffer: null,
+      revision: sql`${games.revision} + 1`,
+    }).where(and(eq(games.id, row.id), eq(games.status, "waiting"), eq(games.creatorId, me.id), eq(games.revision, row.revision))).returning({ id: games.id });
+    return cancelled[0] ? json({ ok: true }) : json({ error: "A sala mudou; atualize antes de cancelar." }, 409);
   }
   if (!color) return json({ error: "Você não é jogador desta partida." }, 403);
   if (row.status !== "active") return json({ error: "A partida não está ativa." }, 409);
+  if (act !== "move" && row.timeBase > 0) {
+    const clocks = remaining(row);
+    const timeoutResult = clocks.w <= 0 ? "0-1" : clocks.b <= 0 ? "1-0" : null;
+    if (timeoutResult) {
+      await finishGame(row, timeoutResult, clocks.w <= 0 ? "Tempo esgotado (Brancas)" : "Tempo esgotado (Pretas)");
+      return json({ error: "A partida terminou por tempo; atualize o estado." }, 409);
+    }
+  }
 
   if (act === "move") {
     if (!b.to || typeof b.to !== "string" || !/^[a-p]\d{1,2}$/.test(b.to)) return json({ error: "Lance inválido." }, 400);
@@ -74,25 +99,38 @@ export async function POST(req: Request, { params }: Ctx) {
     return json({ ok: true });
   }
   if (act === "resign") {
-    await finishGame(row, color === "w" ? "0-1" : "1-0", "Abandono");
-    return json({ ok: true });
+    const result = color === "w" ? "0-1" : "1-0";
+    const finished = await finishGame(row, result, "Abandono");
+    return finished.status === "finished" && finished.result === result
+      ? json({ ok: true })
+      : json({ error: "A partida mudou; atualize o estado." }, 409);
   }
   if (act === "abort") {
+    if (row.tournamentId) return json({ error: "Partidas de torneio não podem ser abortadas; abandone a partida para registrar o resultado." }, 409);
     if (row.moves.length >= 2) return json({ error: "Só é possível abortar antes do 2º lance." }, 400);
-    await db.update(games).set({ status: "finished", result: "*", reason: "Partida abortada" }).where(eq(games.id, row.id));
-    return json({ ok: true });
+    const aborted = await db.update(games).set({
+      status: "finished", result: "*", reason: "Partida abortada", drawOffer: null,
+      revision: sql`${games.revision} + 1`,
+    }).where(and(eq(games.id, row.id), eq(games.status, "active"), eq(games.revision, row.revision))).returning({ id: games.id });
+    return aborted[0] ? json({ ok: true }) : json({ error: "A posição mudou; atualize antes de abortar." }, 409);
   }
   if (act === "draw") {
     if (row.drawOffer && row.drawOffer !== color) {
-      await finishGame(row, "1/2-1/2", "Empate por acordo");
-      return json({ ok: true });
+      const finished = await finishGame(row, "1/2-1/2", "Empate por acordo");
+      return finished.status === "finished" && finished.result === "1/2-1/2"
+        ? json({ ok: true })
+        : json({ error: "A partida mudou; atualize o estado." }, 409);
     }
-    await db.update(games).set({ drawOffer: color }).where(eq(games.id, row.id));
-    return json({ ok: true });
+    const offered = await db.update(games).set({ drawOffer: color, revision: sql`${games.revision} + 1` })
+      .where(and(eq(games.id, row.id), eq(games.status, "active"), eq(games.revision, row.revision))).returning({ id: games.id });
+    return offered[0] ? json({ ok: true }) : json({ error: "A partida mudou; tente novamente." }, 409);
   }
   if (act === "decline") {
-    await db.update(games).set({ drawOffer: null }).where(eq(games.id, row.id));
-    return json({ ok: true });
+    const opponentColor = color === "w" ? "b" : "w";
+    if (row.drawOffer !== opponentColor) return json({ error: "Não há oferta de empate do adversário." }, 400);
+    const declined = await db.update(games).set({ drawOffer: null, revision: sql`${games.revision} + 1` })
+      .where(and(eq(games.id, row.id), eq(games.status, "active"), eq(games.revision, row.revision))).returning({ id: games.id });
+    return declined[0] ? json({ ok: true }) : json({ error: "A partida mudou; tente novamente." }, 409);
   }
   return json({ error: "Ação desconhecida" }, 400);
 }

@@ -8,6 +8,7 @@
     "build:supabase-function": "node scripts/build-supabase-function.mjs",
     "test:auth": "tsx scripts/test-auth-input.ts",
     "test:security": "tsx scripts/test-game-access.ts",
+    "test:recovery-tournaments": "tsx scripts/test-recovery-tournaments.ts",
     "test:api-cors": "tsx scripts/test-api-cors.ts",
     "test:api-production": "node scripts/test-api-production.mjs",
     "test:pages-production": "node scripts/test-pages-production.mjs",

@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { api, usePoll } from "@/lib/api";
 import { ONLINE_ENABLED, multiplayerRoomHref } from "@/lib/deployment";
 
@@ -17,8 +18,10 @@ export default function TournamentDetailClient({ initialId }: { initialId: strin
     const requestedId = new URLSearchParams(window.location.search).get("id");
     return requestedId && /^\d+$/.test(requestedId) ? requestedId : initialId;
   });
-  const { data, loading, error, reload } = usePoll<D>(!ONLINE_ENABLED ? null : `/api/tournaments/${id}`, 3000);
+  const { data, loading, error, reload } = usePoll<D>(!ONLINE_ENABLED ? null : `/api/tournaments/${id}`, 20_000);
   const [err, setErr] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const router = useRouter();
   if (!ONLINE_ENABLED) return (
     <div className="panel mx-auto max-w-2xl p-6 text-center">
       <h1 className="h1 mb-2">Torneios online</h1>
@@ -48,6 +51,14 @@ export default function TournamentDetailClient({ initialId }: { initialId: strin
     setErr(r.error || "");
     if (!r.error) void reload();
   };
+  const deleteTournament = async () => {
+    if (!window.confirm("Excluir este torneio aberto? As inscrições, confrontos e salas ainda não iniciadas relacionadas serão removidos. Partidas ativas nunca são apagadas.")) return;
+    setDeleting(true);
+    const r = await api(`/api/tournaments?id=${encodeURIComponent(id)}`, undefined, "DELETE");
+    setDeleting(false);
+    if (r.error) setErr(r.error);
+    else router.push("/tournaments");
+  };
   const rounds = [...new Set(matches.map((m) => m.round))];
   return (
     <div className="mx-auto max-w-5xl">
@@ -58,6 +69,7 @@ export default function TournamentDetailClient({ initialId }: { initialId: strin
       <div className="mb-4 flex flex-wrap gap-2">
         {t.status === "open" && (joined ? <button className="btn" onClick={() => act("leave")}>Sair do torneio</button> : <button className="btn btn-primary" onClick={() => act("join")}>Inscrever-se</button>)}
         {t.status === "open" && data.meId === t.creatorId && <button className="btn btn-primary" onClick={() => act("start")}>▶ Iniciar torneio</button>}
+        {t.status === "open" && data.meId === t.creatorId && <button className="btn btn-danger" disabled={deleting} onClick={() => void deleteTournament()}>{deleting ? "Excluindo…" : "Excluir torneio"}</button>}
       </div>
       {err && <p role="alert" className="mb-2 text-sm text-red-400">{err}</p>}
       {data.meId === null && <p className="mb-3 text-sm text-amber-300">Entre pela página Multiplayer para se inscrever.</p>}

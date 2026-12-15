@@ -1,4 +1,5 @@
-import { pgTable, serial, text, integer, bigint, boolean, jsonb, real, uuid, uniqueIndex, primaryKey } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { pgTable, serial, text, integer, bigint, boolean, jsonb, real, uuid, uniqueIndex, primaryKey, index } from "drizzle-orm/pg-core";
 
 export const players = pgTable("players", {
   id: serial("id").primaryKey(),
@@ -39,8 +40,9 @@ export const games = pgTable("games", {
   isPublic: boolean("is_public").notNull().default(true),
   rated: boolean("rated").notNull().default(false),
   tournamentId: integer("tournament_id"),
+  revision: integer("revision").notNull().default(0),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
-});
+}, (t) => [index("games_waiting_created_idx").on(t.createdAt).where(sql`${t.status} = 'waiting'`)]);
 
 export const viewers = pgTable(
   "viewers",
@@ -106,6 +108,23 @@ export const tournamentMatches = pgTable("tournament_matches", {
   gameCode: text("game_code"),
   result: text("result").notNull().default("*"),
 });
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: serial("id").primaryKey(),
+    recipientId: integer("recipient_id").notNull(),
+    actorId: integer("actor_id"),
+    kind: text("kind").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    href: text("href").notNull(),
+    dedupeKey: text("dedupe_key").unique(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    readAt: bigint("read_at", { mode: "number" }),
+  },
+  (t) => [index("notifications_recipient_id_created_at_idx").on(t.recipientId, t.createdAt)],
+);
 
 export const creations = pgTable("creations", {
   id: serial("id").primaryKey(),

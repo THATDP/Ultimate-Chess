@@ -6,6 +6,7 @@ import AuthBox from "@/components/AuthBox";
 import GamePanel from "@/components/GamePanel";
 import { Clock } from "@/components/PlayClient";
 import { api, useMe } from "@/lib/api";
+import { supabase } from "@/lib/supabase-browser";
 import { makeGame } from "@/lib/game";
 import { variantTitle } from "@/lib/variants";
 import { writeLocal } from "@/lib/store";
@@ -13,8 +14,8 @@ import { ONLINE_ENABLED, multiplayerRoomHref, tournamentDetailHref, withPublicBa
 
 interface P { id: number; name: string; elo: number }
 interface View {
-  code: string; variant: string; fen: string; startFen: string; moves: { san: string; from?: string; to: string; promo?: string; drop?: string }[]; status: string; result: string; reason: string;
-  white: P | null; black: P | null; me: "w" | "b" | null; whiteMs: number; blackMs: number; timeBase: number; inc: number; drawOffer: string | null; rated: boolean; spectators: number; chat: { id: number; name: string; text: string }[]; tournamentId: number | null; error?: string;
+  code: string; variant: string; fen: string; startFen: string; moves: { from?: string; to: string; promo?: string; drop?: string }[]; status: string; result: string; reason: string;
+  white: P | null; black: P | null; me: "w" | "b" | null; whiteMs: number; blackMs: number; timeBase: number; inc: number; drawOffer: string | null; rated: boolean; spectators: number; chat: { id: number; name: string; text: string }[]; tournamentId: number | null; revision: number; error?: string;
 }
 
 export default function MultiplayerRoom({ initialCode }: { initialCode: string }) {
@@ -28,8 +29,11 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
   const vk = useRef("");
   const [busy, setBusy] = useState(false);
   const viewRef = useRef<View | null>(null);
+  const loadRef = useRef<(() => Promise<void>) | null>(null);
   const clockSyncAt = useRef(0);
   const syncView = useCallback((next: View) => {
+    const current = viewRef.current;
+    if (current?.code === next.code && next.revision < current.revision) return;
     viewRef.current = next;
     clockSyncAt.current = Date.now();
     setView(next);
@@ -46,18 +50,62 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
 
   useEffect(() => {
     if (!ONLINE_ENABLED || !code) return;
-    let stop = false;
+    let stopped = false;
+    let inFlight = false;
+    let refreshPending = false;
+    let triggerTimer: number | null = null;
     if (!vk.current) vk.current = Math.random().toString(36).slice(2, 12);
     const load = async () => {
-      if (document.hidden) return;
-      const r = await api<View>(`/api/games/${code}?v=${vk.current}`);
-      if (stop) return;
-      if (r.error) setErr(r.error);
-      else { syncView(r as View); setErr(""); }
+      if (stopped) return;
+      if (document.hidden) {
+        refreshPending = true;
+        return;
+      }
+      if (inFlight) {
+        refreshPending = true;
+        return;
+      }
+      refreshPending = false;
+      inFlight = true;
+      try {
+        const response = await api<View>(`/api/games/${code}?v=${vk.current}`);
+        if (stopped) return;
+        if (response.error) setErr(response.error);
+        else { syncView(response as View); setErr(""); }
+      } finally {
+        inFlight = false;
+        if (refreshPending && !document.hidden && !stopped) {
+          refreshPending = false;
+          void load();
+        }
+      }
+    };
+    loadRef.current = load;
+    const scheduleLoad = () => {
+      if (triggerTimer !== null) window.clearTimeout(triggerTimer);
+      triggerTimer = window.setTimeout(() => {
+        triggerTimer = null;
+        void load();
+      }, 60);
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden) void load();
     };
     void load();
-    const t = setInterval(load, 1000);
-    return () => { stop = true; clearInterval(t); };
+    const interval = window.setInterval(() => { void load(); }, 10_000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const channel = supabase?.channel(`game-room:${code}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "games", filter: `code=eq.${code}` }, scheduleLoad)
+      .on("postgres_changes", { event: "*", schema: "public", table: "chat", filter: `scope=eq.game:${code}` }, scheduleLoad);
+    channel?.subscribe();
+    return () => {
+      stopped = true;
+      if (loadRef.current === load) loadRef.current = null;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (triggerTimer !== null) window.clearTimeout(triggerTimer);
+      if (channel && supabase) void supabase.removeChannel(channel);
+    };
   }, [code, me?.id, syncView]);
 
   const game = useMemo(() => {
@@ -72,10 +120,16 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
   const act = useCallback(async (action: string, extra: object = {}) => {
     setBusy(true);
     const r = await api("/api/games/" + code, { action, ...extra });
-    setBusy(false);
     if (r.error) setErr(r.error); else setErr("");
-    const v = await api<View>(`/api/games/${code}?v=${vk.current}`);
-    if (!v.error) syncView(v as View);
+    const refresh = loadRef.current;
+    if (refresh) await refresh();
+    else {
+      const v = await api<View>(`/api/games/${code}?v=${vk.current}`);
+      if (!v.error) syncView(v as View);
+    }
+    if (r.error) setErr(r.error);
+    setBusy(false);
+    return !r.error;
   }, [code, syncView]);
   const onMove = useCallback((m: { from?: string; to: string; promo?: string; drop?: string }) => {
     void act("move", m);
@@ -111,15 +165,27 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
             <p className="mb-2">Compartilhe este link com seu adversário:</p>
             <div className="flex gap-2"><input readOnly className="input" value={link} onFocus={(e) => e.target.select()} /><button className="btn" onClick={() => navigator.clipboard?.writeText(link)}>Copiar</button></div>
             <p className="muted mt-3 animate-pulse text-sm">Aguardando adversário… (a página atualiza sozinha)</p>
-            <button className="btn btn-danger mt-4" onClick={async () => { await act("cancel"); router.push("/multiplayer"); }}>Cancelar sala</button>
+            <button className="btn btn-danger mt-4" disabled={busy} onClick={async () => {
+              if (window.confirm("Cancelar esta sala e avisar que ninguém poderá entrar?")) {
+                if (await act("cancel")) router.push("/multiplayer");
+              }
+            }}>Cancelar sala</button>
           </>
         ) : (
-          <><p className="mb-3">{(view.white ?? view.black)?.name} está esperando por você.</p><button className="btn btn-primary !px-8 !py-3" onClick={() => act("join")}>Entrar na partida</button></>
+          <><p className="mb-3">{(view.white ?? view.black)?.name} está esperando por você.</p><button className="btn btn-primary !px-8 !py-3" disabled={busy} onClick={() => void act("join")}>Entrar na partida</button></>
         )}
         {err && <p className="mt-3 text-sm text-red-400">{err}</p>}
       </div>
     );
   }
+
+  if (view.status === "expired" || view.status === "cancelled") return (
+    <div className="panel mx-auto max-w-xl p-6 text-center">
+      <h1 className="h1 mb-2">Sala {view.status === "expired" ? "expirada" : "cancelada"}</h1>
+      <p className="muted mb-4">{view.reason || (view.status === "expired" ? "A sala ficou sem adversário por 10 minutos." : "O criador cancelou esta sala.")}</p>
+      <Link className="btn btn-primary" href="/multiplayer">Voltar ao multiplayer</Link>
+    </div>
+  );
 
   const finished = view.status === "finished";
   return (
@@ -160,10 +226,10 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
                   {view.me && (
                     <div className="grid grid-cols-2 gap-1.5">
                       {view.drawOffer && view.drawOffer !== view.me ? (
-                        <><button className="btn btn-primary" onClick={() => act("draw")}>✔ Aceitar empate</button><button className="btn" onClick={() => act("decline")}>✖ Recusar</button></>
-                      ) : <button className="btn" disabled={view.drawOffer === view.me} onClick={() => act("draw")}>{view.drawOffer === view.me ? "Empate oferecido…" : "🤝 Oferecer empate"}</button>}
-                      <button className="btn btn-danger" onClick={() => window.confirm("Abandonar a partida?") && act("resign")}>🏳 Abandonar</button>
-                      {view.moves.length < 2 && <button className="btn col-span-2" onClick={() => act("abort")}>Abortar</button>}
+                        <><button className="btn btn-primary" disabled={busy} onClick={() => void act("draw")}>✔ Aceitar empate</button><button className="btn" disabled={busy} onClick={() => void act("decline")}>✖ Recusar</button></>
+                      ) : <button className="btn" disabled={busy || view.drawOffer === view.me} onClick={() => void act("draw")}>{view.drawOffer === view.me ? "Empate oferecido…" : "🤝 Oferecer empate"}</button>}
+                      <button className="btn btn-danger" disabled={busy} onClick={() => window.confirm("Abandonar a partida? A vitória será concedida ao adversário.") && void act("resign")}>🏳 Abandonar</button>
+                      {view.moves.length < 2 && !view.tournamentId && <button className="btn col-span-2" disabled={busy} onClick={() => window.confirm("Abortar esta partida? Ela será encerrada sem vencedor.") && void act("abort")}>Abortar</button>}
                     </div>
                   )}
                 </>
@@ -173,7 +239,7 @@ export default function MultiplayerRoom({ initialCode }: { initialCode: string }
             <div className="panel flex h-56 flex-col p-3">
               <p className="label">Chat da partida</p>
               <div className="flex-1 space-y-1 overflow-y-auto text-sm">{view.chat.map((m) => <p key={m.id}><b className="text-[var(--accent)]">{m.name}:</b> {m.text}</p>)}{!view.chat.length && <p className="muted">Sem mensagens.</p>}</div>
-              {me ? <form className="mt-2 flex gap-1" onSubmit={async (e) => { e.preventDefault(); if (chat.trim()) { const t = chat; setChat(""); await act("chat", { text: t }); } }}><input className="input" value={chat} onChange={(e) => setChat(e.target.value)} maxLength={200} placeholder="Mensagem…" /><button className="btn">Enviar</button></form> : <p className="muted mt-2 text-xs">Entre para conversar.</p>}
+              {me ? <form className="mt-2 flex gap-1" onSubmit={async (e) => { e.preventDefault(); if (chat.trim()) { const t = chat; setChat(""); await act("chat", { text: t }); } }}><input className="input" value={chat} onChange={(e) => setChat(e.target.value)} maxLength={200} placeholder="Mensagem…" /><button className="btn" disabled={busy || !chat.trim()}>Enviar</button></form> : <p className="muted mt-2 text-xs">Entre para conversar.</p>}
             </div>
           </>
         }

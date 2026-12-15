@@ -5,7 +5,10 @@ import { makeGame } from "@/lib/game";
 import type { GameLike, VGame } from "@/lib/vengine";
 import { variantTitle } from "@/lib/variants";
 import { BASE_ENGINES, PERSONAS, chooseMove, variantMove, getEngine, lineCp, fmtScore, uciToSan, type MoveChoice, type EngineDef, type Persona } from "@/lib/engines";
-import { recordGame, useCustomEngines, useCustomOpponents, useSettings } from "@/lib/store";
+import {
+  isRecoverableGame, recordGame, useCustomEngines, useCustomOpponents, useRecoverableGames, useSettings,
+  type RecoverableConfig, type RecoverableGame, type RecoverableMove,
+} from "@/lib/store";
 import { playSound } from "@/lib/sound";
 
 export interface PlayConfig {
@@ -65,7 +68,13 @@ export function Clock({ ms, active, label, getMs }: { ms: number | null; active:
 }
 
 export default function PlayClient({ initial, lockVariant, onFinish, extraSide, autoStart, title, hideSetup }: { initial?: Partial<PlayConfig>; lockVariant?: boolean; onFinish?: (result: string, human: "w" | "b" | "both", reason: string) => void; extraSide?: ReactNode; autoStart?: boolean; title?: string; hideSetup?: boolean }) {
+  const recoveryEnabled = !autoStart;
   const [s] = useSettings();
+  const [storedRecoverableGames, setRecoverableGames] = useRecoverableGames();
+  const recoverableGames = useMemo(
+    () => storedRecoverableGames.filter(isRecoverableGame).sort((a, b) => b.savedAt - a.savedAt),
+    [storedRecoverableGames],
+  );
   const initialVariant = initial?.variant;
   const initialMode = initial?.mode;
   const initialColor = initial?.color;
@@ -121,6 +130,42 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
   const clockReaders = useMemo(() => ({ w: () => readClock("w"), b: () => readClock("b") }), [readClock]);
   const token = useRef(0);
   const saved = useRef(false);
+  const moveHistory = useRef<RecoverableMove[]>([]);
+  const currentGameId = useRef<string | null>(null);
+  const currentGameCreatedAt = useRef(0);
+  const currentConfig = useRef<PlayConfig | null>(null);
+  const currentHuman = useRef<"w" | "b" | "both">("w");
+
+  const removeRecoverable = useCallback((id: string | null) => {
+    if (!id) return;
+    setRecoverableGames((previous) => previous.filter((entry) => entry.id !== id));
+  }, [setRecoverableGames]);
+
+  const saveRecoverable = useCallback(() => {
+    const current = gameRef.current;
+    const id = currentGameId.current;
+    const config = currentConfig.current;
+    if (!recoveryEnabled || !current || !id || !config || saved.current) return;
+    if (current.status().over) {
+      removeRecoverable(id);
+      return;
+    }
+    const now = Date.now();
+    const snapshot: RecoverableGame = {
+      version: 1,
+      id,
+      createdAt: currentGameCreatedAt.current || now,
+      savedAt: now,
+      config: { ...config } as RecoverableConfig,
+      human: currentHuman.current,
+      moves: moveHistory.current.map((move) => ({ ...move })),
+      whiteMs: Math.max(0, readClock("w")),
+      blackMs: Math.max(0, readClock("b")),
+      clockRunning: clock.current.on && config.min > 0,
+    };
+    setRecoverableGames((previous) => [snapshot, ...previous.filter((entry) => entry.id !== id)].slice(0, 10));
+  }, [readClock, recoveryEnabled, removeRecoverable, setRecoverableGames]);
+
   const timed = cfg.min > 0;
 
   const start = useCallback(() => {
@@ -129,7 +174,13 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
       const g = makeGame(config.variant, config.startFen);
       const h: "w" | "b" | "both" = config.mode === "local" ? "both" : config.color === "r" ? (Math.random() < 0.5 ? "w" : "b") : config.color;
       // Freeze the setup choice so a settings change cannot alter an active game.
+      const now = Date.now();
       setActiveConfig(config);
+      currentConfig.current = { ...config };
+      currentHuman.current = h;
+      currentGameId.current = `${now.toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      currentGameCreatedAt.current = now;
+      moveHistory.current = [];
       token.current++;
       saved.current = false;
       gameRef.current = g;
@@ -142,18 +193,31 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
       setHint(null);
       setMsg("");
       setFlip(false);
-      clock.current = { w: cfg.min * 60000, b: cfg.min * 60000, last: Date.now(), on: timed };
+      clock.current = { w: config.min * 60000, b: config.min * 60000, last: now, on: config.min > 0 };
+      saveRecoverable();
       if (s.sounds) playSound("start", s.volume);
     } catch (e) {
       setErr("Não foi possível iniciar: " + (e as Error).message);
     }
-  }, [cfg, timed, s.sounds, s.volume]);
+  }, [cfg, s.sounds, s.volume, saveRecoverable]);
 
   useEffect(() => {
     if (!autoStart || game) return;
     const timer = window.setTimeout(() => start(), 0);
     return () => window.clearTimeout(timer);
   }, [autoStart, game, start]);
+
+  useEffect(() => {
+    if (!game) return;
+    const onPageHide = () => saveRecoverable();
+    const onVisibilityChange = () => { if (document.hidden) saveRecoverable(); };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [game, saveRecoverable]);
 
   const status = useMemo(() => {
     if (!game) return null;
@@ -163,6 +227,74 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
   }, [game, forced, moveOutcome, version]);
   const over = !!status?.over;
   const turn = game?.turn() ?? "w";
+
+  const resumeGame = useCallback((snapshot: unknown) => {
+    if (!isRecoverableGame(snapshot)) {
+      setErr("O estado salvo desta partida está inválido e não pode ser retomado.");
+      const invalidId = snapshot && typeof snapshot === "object" && "id" in snapshot && typeof snapshot.id === "string"
+        ? snapshot.id
+        : null;
+      removeRecoverable(invalidId);
+      return;
+    }
+    try {
+      const config = { ...snapshot.config } as PlayConfig;
+      const restored = makeGame(config.variant, config.startFen);
+      for (const move of snapshot.moves) {
+        if (!restored.play(move)) throw new Error("Há um lance salvo que não é mais válido.");
+      }
+      if (restored.status().over) {
+        removeRecoverable(snapshot.id);
+        setErr("Esta partida já estava encerrada. Ela foi removida da lista de retomada.");
+        return;
+      }
+
+      const now = Date.now();
+      let whiteMs = snapshot.whiteMs;
+      let blackMs = snapshot.blackMs;
+      const running = snapshot.clockRunning && config.min > 0;
+      if (running) {
+        const elapsed = Math.max(0, now - snapshot.savedAt);
+        if (restored.turn() === "w") whiteMs -= elapsed;
+        else blackMs -= elapsed;
+      }
+      const timedOut = running && (restored.turn() === "w" ? whiteMs : blackMs) <= 0;
+      clock.current = {
+        w: Math.max(0, whiteMs),
+        b: Math.max(0, blackMs),
+        last: now,
+        on: running && !timedOut,
+      };
+      currentGameId.current = snapshot.id;
+      currentGameCreatedAt.current = snapshot.createdAt;
+      currentConfig.current = config;
+      currentHuman.current = snapshot.human;
+      moveHistory.current = snapshot.moves.map((move) => ({ ...move }));
+      gameRef.current = restored;
+      saved.current = false;
+      token.current++;
+      setActiveConfig(config);
+      setGame(restored);
+      setHuman(snapshot.human);
+      setForced(timedOut ? {
+        result: restored.turn() === "w" ? "0-1" : "1-0",
+        reason: "Tempo esgotado durante a pausa",
+      } : null);
+      setMoveOutcome(null);
+      setThinking(false);
+      setHint(null);
+      setMsg("");
+      setErr("");
+      setInfo("Partida recuperada do armazenamento local");
+      setFlip(false);
+      setVersion((value) => value + 1);
+      if (timedOut) removeRecoverable(snapshot.id);
+      else saveRecoverable();
+    } catch (error) {
+      removeRecoverable(snapshot.id);
+      setErr(`Não foi possível retomar esta partida: ${(error as Error).message}`);
+    }
+  }, [removeRecoverable, saveRecoverable]);
 
   // relógio
   useEffect(() => {
@@ -176,11 +308,12 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
       if (rem <= 0) {
         c[t0] = rem;
         c.on = false;
+        removeRecoverable(currentGameId.current);
         setForced({ result: t0 === "w" ? "0-1" : "1-0", reason: "Tempo esgotado" });
       }
     }, 100);
     return () => clearInterval(t);
-  }, [game, timed, over, version]);
+  }, [game, timed, over, version, removeRecoverable]);
 
   const applyClock = (mover: "w" | "b") => {
     const c = clock.current;
@@ -196,17 +329,24 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
       const mover = game.turn();
       const r = game.play(m);
       if (!r) return false;
+      const savedMove: RecoverableMove = { to: m.to };
+      if (m.from) savedMove.from = m.from;
+      if (m.promo) savedMove.promo = m.promo;
+      if (m.drop) savedMove.drop = m.drop;
+      moveHistory.current.push(savedMove);
       applyClock(mover);
+      const nextStatus = game.status();
       if (clock.current.on) {
-        const nextStatus = game.status();
         setMoveOutcome({ version: version + 1, status: nextStatus });
         if (nextStatus.over) clock.current.on = false;
       }
       setHint(null);
       setVersion((v) => v + 1);
+      if (nextStatus.over) removeRecoverable(currentGameId.current);
+      else saveRecoverable();
       return true;
     },
-    [game, cfg.inc, version], // eslint-disable-line react-hooks/exhaustive-deps
+    [game, cfg.inc, version, removeRecoverable, saveRecoverable], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   // IA joga
@@ -251,6 +391,7 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
     if (!game || !status?.over || saved.current) return;
     saved.current = true;
     clock.current.on = false;
+    removeRecoverable(currentGameId.current);
     const wName = human === "w" ? "Você" : cfg.mode === "ai" ? persona.name : "Brancas";
     const bName = human === "b" ? "Você" : cfg.mode === "ai" ? persona.name : "Pretas";
     let pgn = "";
@@ -262,28 +403,34 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
     recordGame(cfg.variant, status.result, human, pgn, wName, bName, status.reason, cfg.mode === "ai" ? persona.id : undefined);
     if (s.sounds) playSound("end", s.volume);
     onFinish?.(status.result, human, status.reason);
-  }, [status?.over]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [status?.over, removeRecoverable]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const undo = () => {
     if (!game) return;
     token.current++;
     setThinking(false);
-    game.undo();
-    if (cfg.mode === "ai" && human !== "both" && game.turn() !== human) game.undo();
+    if (game.undo()) moveHistory.current.pop();
+    if (cfg.mode === "ai" && human !== "both" && game.turn() !== human && game.undo()) moveHistory.current.pop();
     setForced(null);
     saved.current = false;
+    clock.current.last = Date.now();
+    clock.current.on = cfg.min > 0;
     setVersion((v) => v + 1);
+    saveRecoverable();
   };
   const resign = () => {
     if (!game || over) return;
     const loser = human === "both" ? turn : human;
+    removeRecoverable(currentGameId.current);
     setForced({ result: loser === "w" ? "0-1" : "1-0", reason: "Abandono" });
   };
   const offerDraw = async () => {
     if (!game || over) return;
     if (cfg.mode === "local") {
-      if (window.confirm("Oferta de empate: o outro jogador aceita?")) setForced({ result: "1/2-1/2", reason: "Empate por acordo" });
-      else setMsg("Empate recusado.");
+      if (window.confirm("Oferta de empate: o outro jogador aceita?")) {
+        removeRecoverable(currentGameId.current);
+        setForced({ result: "1/2-1/2", reason: "Empate por acordo" });
+      } else setMsg("Empate recusado.");
       return;
     }
     setMsg("O adversário está avaliando…");
@@ -304,6 +451,7 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
       }
     } catch { /* aceita se não conseguir avaliar */ }
     if (aiCp <= 40) {
+      removeRecoverable(currentGameId.current);
       setForced({ result: "1/2-1/2", reason: "Empate por acordo" });
       setMsg("");
     } else setMsg("O adversário recusou o empate (está melhor).");
@@ -335,6 +483,29 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
     return (
       <div className="panel mx-auto max-w-3xl p-5">
         <h2 className="mb-4 text-lg font-bold">{title || "Nova partida"}: {variantTitle(cfg.variant)}</h2>
+        {recoveryEnabled && recoverableGames.length > 0 && (
+          <section className="mb-5 rounded-xl border border-[var(--border)] bg-white/5 p-3" aria-labelledby="recoverable-games-title">
+            <div className="mb-2">
+              <h3 id="recoverable-games-title" className="font-bold">Continuar uma partida salva</h3>
+              <p className="muted text-xs">Partidas locais e contra IA ficam neste navegador. Multiplayer é retomado diretamente do estado do servidor na sala.</p>
+            </div>
+            <div className="space-y-2">
+              {recoverableGames.map((entry) => (
+                <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-black/10 px-3 py-2">
+                  <span className="text-sm">
+                    <b>{variantTitle(entry.config.variant)}</b> · {entry.config.mode === "ai" ? "contra IA" : "2 jogadores locais"}
+                    {entry.config.min > 0 ? ` · ${entry.config.min}+${entry.config.inc}` : " · sem relógio"}
+                    {` · ${entry.moves.length} lance(s)`}
+                  </span>
+                  <div className="flex gap-2">
+                    <button className="btn btn-primary" onClick={() => resumeGame(entry)}>▶ Continuar</button>
+                    <button className="btn" onClick={() => window.confirm("Descartar esta partida salva?") && removeRecoverable(entry.id)}>Descartar</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <span className="label">Modo</span>
@@ -420,7 +591,15 @@ export default function PlayClient({ initial, lockVariant, onFinish, extraSide, 
               <button className="btn" onClick={askHint} disabled={game.variantId !== "standard" || over || !canMove}>💡 Dica</button>
               <button className="btn" onClick={offerDraw} disabled={over}>🤝 Empate</button>
               <button className="btn btn-danger" onClick={resign} disabled={over}>🏳 Abandonar</button>
-              <button className="btn col-span-2" onClick={() => { token.current++; clock.current.on = false; gameRef.current = null; setActiveConfig(null); setGame(null); setThinking(false); }}>Nova partida / configurar</button>
+              <button className="btn col-span-2" onClick={() => {
+                saveRecoverable();
+                token.current++;
+                clock.current.on = false;
+                gameRef.current = null;
+                setActiveConfig(null);
+                setGame(null);
+                setThinking(false);
+              }}>Nova partida / configurar</button>
             </div>
           </div>
         }

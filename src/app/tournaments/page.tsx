@@ -13,7 +13,7 @@ interface TournamentList { tournaments: T[]; ranking: { name: string; pts: numbe
 export default function Tournaments() {
   const { me, refresh, error: meError } = useMe();
   const router = useRouter();
-  const { data, loading, error, reload } = usePoll<TournamentList>(!ONLINE_ENABLED ? null : "/api/tournaments", 4000);
+  const { data, loading, error, reload } = usePoll<TournamentList>(!ONLINE_ENABLED ? null : "/api/tournaments", 20_000);
   const [f, setF] = useState({ name: "", format: "elim", variant: "standard", minutes: 5, inc: 0 });
   const [err, setErr] = useState("");
   const create = async () => {

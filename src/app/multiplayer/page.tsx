@@ -25,7 +25,7 @@ function List({ title, games, action, state }: { title: string; games: GB[]; act
               <b>{g.white?.name ?? "—"}</b> <span className="opacity-50">vs</span> <b>{g.black?.name ?? "—"}</b>
               <span className="muted ml-2 text-xs">{g.title} · {tc(g)}{g.rated ? " · ranqueada" : ""}{g.tournamentId ? " · torneio" : ""}</span>
             </span>
-            <span className="chip">{g.status === "finished" ? g.result : action}</span>
+            <span className="chip">{g.status === "finished" ? g.result : g.status === "expired" ? "Expirada" : g.status === "cancelled" ? "Cancelada" : action}</span>
           </Link>
         ))}
       </div>
@@ -36,8 +36,8 @@ function List({ title, games, action, state }: { title: string; games: GB[]; act
 export default function Multiplayer() {
   const { me, loading: meLoading, error: meError, refresh } = useMe();
   const router = useRouter();
-  const { data, loading: gamesLoading, error: gamesError } = usePoll<{ open: GB[]; live: GB[]; finished: GB[] }>(!ONLINE_ENABLED ? null : "/api/games?view=public", 3000);
-  const { data: mine, loading: mineLoading, error: mineError } = usePoll<{ games: GB[] }>(ONLINE_ENABLED && me ? "/api/games?view=mine" : null, 4000);
+  const { data, loading: gamesLoading, error: gamesError } = usePoll<{ open: GB[]; live: GB[]; finished: GB[] }>(!ONLINE_ENABLED ? null : "/api/games?view=public", 10_000);
+  const { data: mine, loading: mineLoading, error: mineError } = usePoll<{ games: GB[] }>(ONLINE_ENABLED && me ? "/api/games?view=mine" : null, 15_000);
   const [variant, setVariant] = useState("standard");
   const [preset, setPreset] = useState("blitz5");
   const [color, setColor] = useState("r");

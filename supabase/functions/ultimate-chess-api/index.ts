@@ -3,6 +3,8 @@ import { API_METHODS, preflightResponse, withCors } from "../_shared/cors.ts";
 import { canAccessGame, newGameCode } from "../../../src/lib/game-access.ts";
 import { makeGame } from "../../../src/lib/game.ts";
 import { configFor, variantTitle } from "../../../src/lib/variants.ts";
+import { planTournamentRound } from "../../../src/lib/tournament-pairings.ts";
+import { isUnjoinedRoomExpired, WAITING_ROOM_TTL_MS } from "../../../src/lib/game-lifecycle.ts";
 
 type MoveRec = { san: string; from?: string; to: string; promo?: string; drop?: string; fen: string };
 type PlayerRow = {
@@ -14,7 +16,7 @@ type GameRow = {
   invitee_id: number | null; creator_id: number; start_fen: string; fen: string; moves: MoveRec[];
   status: string; result: string; reason: string; time_base: number; inc: number; white_ms: number;
   black_ms: number; last_move_at: number; draw_offer: string | null; is_public: boolean;
-  rated: boolean; tournament_id: number | null; created_at: number;
+  rated: boolean; tournament_id: number | null; revision: number; created_at: number;
 };
 type TournamentRow = {
   id: number; name: string; format: string; variant: string; time_base: number; inc: number;
@@ -85,15 +87,30 @@ async function currentPlayer(req: Request): Promise<PlayerRow | null> {
   const player = unwrap(await db.from("players").select("*").eq("auth_user_id", authData.user.id).maybeSingle()) as PlayerRow | null;
   // Legacy anonymous accounts may retain a session; guest play is local-only now.
   if (!player || player.guest) return null;
+  let persistedLastSeen = player.last_seen;
   const lastSeen = Date.now();
-  const { error } = await db.from("players").update({ last_seen: lastSeen }).eq("id", player.id);
-  if (error) throw error;
-  return { ...player, last_seen: lastSeen };
+  if (player.last_seen <= lastSeen - 20_000) {
+    const { data, error } = await db.from("players").update({ last_seen: lastSeen })
+      .eq("id", player.id).lte("last_seen", lastSeen - 20_000).select("last_seen").maybeSingle();
+    if (error) throw error;
+    if (data) persistedLastSeen = data.last_seen;
+  }
+  return { ...player, last_seen: persistedLastSeen };
 }
 
 async function onePlayer(id: number | null) {
   if (!id) return null;
   return unwrap(await database().from("players").select("id,name,elo,guest").eq("id", id).maybeSingle());
+}
+
+async function gamePlayerProfiles(whiteId: number | null, blackId: number | null) {
+  const ids = [...new Set([whiteId, blackId].filter((id): id is number => id !== null))];
+  if (!ids.length) return [];
+  return (unwrap(await database().from("players").select("id,name,elo,guest").in("id", ids)) as { id: number; name: string; elo: number; guest: boolean }[] | null) ?? [];
+}
+
+async function expireUnjoinedGames() {
+  return unwrap(await database().rpc("expire_unjoined_games")) as number | null;
 }
 
 function remaining(row: GameRow, now = Date.now()) {
@@ -109,40 +126,24 @@ function remaining(row: GameRow, now = Date.now()) {
 
 async function finishGame(row: GameRow, result: string, reason: string): Promise<GameRow> {
   if (row.status === "finished") return row;
-  const db = database();
-  const updated = unwrap(await db.from("games")
-    .update({ status: "finished", result, reason, draw_offer: null })
-    .eq("id", row.id).eq("status", "active").select("*").maybeSingle()) as GameRow | null;
-  if (!updated) {
-    return (unwrap(await db.from("games").select("*").eq("id", row.id).maybeSingle()) as GameRow | null) ?? row;
+  const changed = unwrap(await database().rpc("finish_game", {
+    p_game_id: row.id,
+    p_expected_revision: row.revision,
+    p_result: result,
+    p_reason: reason,
+  })) as boolean | null;
+  if (!changed) {
+    return (unwrap(await database().from("games").select("*").eq("id", row.id).maybeSingle()) as GameRow | null) ?? row;
   }
 
-  if (updated.white_id && updated.black_id && updated.white_id !== updated.black_id) {
-    const players = unwrap(await db.from("players").select("*").in("id", [updated.white_id, updated.black_id])) as PlayerRow[] | null;
-    const white = players?.find((p) => p.id === updated.white_id);
-    const black = players?.find((p) => p.id === updated.black_id);
-    if (white && black) {
-      const whiteScore = result === "1-0" ? 1 : result === "0-1" ? 0 : 0.5;
-      const expectedWhite = 1 / (1 + Math.pow(10, (black.elo - white.elo) / 400));
-      const ratingDelta = updated.rated ? Math.round(32 * (whiteScore - expectedWhite)) : 0;
-      const { error: whiteError } = await db.from("players").update({
-        elo: white.elo + ratingDelta,
-        wins: white.wins + (whiteScore === 1 ? 1 : 0),
-        losses: white.losses + (whiteScore === 0 ? 1 : 0),
-        draws: white.draws + (whiteScore === 0.5 ? 1 : 0),
-        xp: white.xp + (whiteScore === 1 ? 30 : whiteScore === 0.5 ? 15 : 8),
-      }).eq("id", white.id);
-      if (whiteError) throw whiteError;
-      const { error: blackError } = await db.from("players").update({
-        elo: black.elo - ratingDelta,
-        wins: black.wins + (whiteScore === 0 ? 1 : 0),
-        losses: black.losses + (whiteScore === 1 ? 1 : 0),
-        draws: black.draws + (whiteScore === 0.5 ? 1 : 0),
-        xp: black.xp + (whiteScore === 0 ? 30 : whiteScore === 0.5 ? 15 : 8),
-      }).eq("id", black.id);
-      if (blackError) throw blackError;
-    }
-  }
+  const updated: GameRow = {
+    ...row,
+    status: "finished",
+    result,
+    reason,
+    draw_offer: null,
+    revision: row.revision + 1,
+  };
   if (updated.tournament_id) await onGameFinished(updated);
   return updated;
 }
@@ -159,6 +160,13 @@ async function viewGame(code: string, meId: number | null, vkey: string) {
     inviteeId: row.invitee_id,
   }, meId)) return null;
   const now = Date.now();
+  if (isUnjoinedRoomExpired({
+    status: row.status, createdAt: row.created_at, whiteId: row.white_id, blackId: row.black_id, tournamentId: row.tournament_id,
+  }, now)) {
+    await expireUnjoinedGames();
+    row = unwrap(await db.from("games").select("*").eq("code", code).maybeSingle()) as GameRow | null;
+    if (!row) return null;
+  }
   if (row.status === "active" && row.time_base > 0) {
     const clock = remaining(row, now);
     if (clock.w <= 0) row = await finishGame(row, "0-1", "Tempo esgotado (Brancas)");
@@ -169,18 +177,25 @@ async function viewGame(code: string, meId: number | null, vkey: string) {
     const { error } = await db.from("viewers").upsert({ code, vkey, ts: now }, { onConflict: "code,vkey" });
     if (error) throw error;
   }
-  const viewers = unwrap(await db.from("viewers").select("code,vkey,ts").eq("code", code).gt("ts", now - 8000)) as { vkey: string; ts: number }[] | null;
-  const [white, black] = await Promise.all([onePlayer(row.white_id), onePlayer(row.black_id)]);
-  const messages = unwrap(await db.from("chat").select("id,name,text,created_at")
-    .eq("scope", `game:${code}`).order("id", { ascending: false }).limit(60)) as { id: number; name: string; text: string; created_at: number }[] | null;
+  const [viewerResult, profiles, messageResult] = await Promise.all([
+    db.from("viewers").select("vkey").eq("code", code).gt("ts", now - 8000),
+    gamePlayerProfiles(row.white_id, row.black_id),
+    db.from("chat").select("id,name,text,created_at")
+      .eq("scope", `game:${code}`).order("id", { ascending: false }).limit(60),
+  ]);
+  const viewers = unwrap(viewerResult) as { vkey: string }[] | null;
+  const messages = unwrap(messageResult) as { id: number; name: string; text: string; created_at: number }[] | null;
+  const profileById = new Map((profiles ?? []).map((profile) => [profile.id, profile]));
+  const white = row.white_id ? profileById.get(row.white_id) ?? null : null;
+  const black = row.black_id ? profileById.get(row.black_id) ?? null : null;
   const clocks = remaining(row, now);
-  const spectatorCount = (viewers ?? []).filter((viewer) => viewer.vkey !== `p${row?.white_id}` && viewer.vkey !== `p${row?.black_id}`).length;
+  const spectatorCount = (viewers ?? []).filter((viewer) => viewer.vkey !== `p${row.white_id}` && viewer.vkey !== `p${row.black_id}`).length;
   return {
     code: row.code,
     variant: row.variant,
     fen: row.fen,
     startFen: row.start_fen,
-    moves: row.moves,
+    moves: row.moves.map(({ from, to, promo, drop }) => ({ from, to, promo, drop })),
     status: row.status,
     result: row.result,
     reason: row.reason,
@@ -197,6 +212,7 @@ async function viewGame(code: string, meId: number | null, vkey: string) {
     inviteeId: row.invitee_id,
     creatorId: row.creator_id,
     tournamentId: row.tournament_id,
+    revision: row.revision,
     spectators: Math.max(0, spectatorCount),
     watching: (viewers ?? []).length,
     chat: (messages ?? []).reverse().map((message) => ({ id: message.id, name: message.name, text: message.text, at: message.created_at })),
@@ -237,27 +253,39 @@ async function applyServerMove(row: GameRow, color: "w" | "b", move: { from?: st
     fen: game.fen(),
   };
   const moves = [...row.moves, moveRecord];
-  const updated = unwrap(await database().from("games").update({
-    moves,
-    fen: game.fen(),
-    white_ms: whiteMs,
-    black_ms: blackMs,
-    last_move_at: now,
-    draw_offer: null,
-  }).eq("id", row.id).eq("status", "active").eq("fen", row.fen).select("*").maybeSingle()) as GameRow | null;
-  if (!updated) return { error: "A posição mudou. Tente novamente." };
   const state = game.status();
-  if (state.over) await finishGame(updated, state.result, state.reason);
+  const committed = unwrap(await database().rpc("commit_game_move", {
+    p_game_id: row.id,
+    p_expected_revision: row.revision,
+    p_expected_fen: row.fen,
+    p_moves: moves,
+    p_fen: game.fen(),
+    p_white_ms: whiteMs,
+    p_black_ms: blackMs,
+    p_last_move_at: now,
+    p_result: state.over ? state.result : null,
+    p_reason: state.over ? state.reason : null,
+  })) as boolean | null;
+  if (!committed) return { error: "A posição mudou. Tente novamente." };
+  if (state.over && row.tournament_id) {
+    const finished = unwrap(await database().from("games").select("*").eq("id", row.id).maybeSingle()) as GameRow | null;
+    if (finished) await onGameFinished(finished);
+  }
   return { ok: true };
 }
 
-async function gamesList(req: Request, me: PlayerRow | null) {
-  const db = database();
-  const url = new URL(req.url);
-  const view = url.searchParams.get("view") || "public";
-  const names = unwrap(await db.from("players").select("id,name,elo")) as { id: number; name: string; elo: number }[] | null;
-  const playersById = new Map((names ?? []).map((player) => [player.id, player]));
-  const brief = (game: GameRow) => ({
+type GameListRow = Pick<GameRow,
+  "code" | "variant" | "status" | "result" | "reason" | "moves" | "time_base" | "inc" | "rated" |
+  "created_at" | "tournament_id" | "white_id" | "black_id" | "creator_id" | "invitee_id"
+>;
+
+async function briefGames(rows: GameListRow[]) {
+  const playerIds = [...new Set(rows.flatMap((game) => [game.white_id, game.black_id].filter((id): id is number => id !== null)))];
+  const profiles = playerIds.length
+    ? unwrap(await database().from("players").select("id,name,elo").in("id", playerIds)) as { id: number; name: string; elo: number }[] | null
+    : [];
+  const playersById = new Map((profiles ?? []).map((player) => [player.id, player]));
+  return rows.map((game) => ({
     code: game.code,
     variant: game.variant,
     title: variantTitle(game.variant),
@@ -274,23 +302,35 @@ async function gamesList(req: Request, me: PlayerRow | null) {
     black: game.black_id ? playersById.get(game.black_id) ?? null : null,
     creatorId: game.creator_id,
     inviteeId: game.invitee_id,
-  });
+  }));
+}
+
+async function gamesList(req: Request, me: PlayerRow | null) {
+  const db = database();
+  const url = new URL(req.url);
+  const view = url.searchParams.get("view") || "public";
+  const columns = "id,code,variant,status,result,reason,moves,time_base,inc,rated,created_at,tournament_id,white_id,black_id,creator_id,invitee_id";
   if (view === "mine") {
     if (!me) return json({ games: [] });
-    const rows = unwrap(await db.from("games").select("*")
+    const rows = unwrap(await db.from("games").select(columns)
       .or(`white_id.eq.${me.id},black_id.eq.${me.id},creator_id.eq.${me.id}`)
-      .order("id", { ascending: false }).limit(40)) as GameRow[] | null;
-    return json({ games: (rows ?? []).map(brief) });
+      .order("id", { ascending: false }).limit(40)) as GameListRow[] | null;
+    return json({ games: await briefGames(rows ?? []) });
   }
   const [open, live, finished] = await Promise.all([
-    db.from("games").select("*").eq("status", "waiting").eq("is_public", true).order("id", { ascending: false }).limit(20),
-    db.from("games").select("*").eq("status", "active").eq("is_public", true).order("id", { ascending: false }).limit(20),
-    db.from("games").select("*").eq("status", "finished").eq("is_public", true).order("id", { ascending: false }).limit(15),
+    db.from("games").select(columns).eq("status", "waiting").eq("is_public", true).order("id", { ascending: false }).limit(20),
+    db.from("games").select(columns).eq("status", "active").eq("is_public", true).order("id", { ascending: false }).limit(20),
+    db.from("games").select(columns).eq("status", "finished").eq("is_public", true).order("id", { ascending: false }).limit(15),
   ]);
-  const openRows = unwrap(open) as GameRow[] | null;
-  const liveRows = unwrap(live) as GameRow[] | null;
-  const finishedRows = unwrap(finished) as GameRow[] | null;
-  return json({ open: (openRows ?? []).map(brief), live: (liveRows ?? []).map(brief), finished: (finishedRows ?? []).map(brief) });
+  const openRows = unwrap(open) as GameListRow[] | null;
+  const liveRows = unwrap(live) as GameListRow[] | null;
+  const finishedRows = unwrap(finished) as GameListRow[] | null;
+  const summaries = await briefGames([...(openRows ?? []), ...(liveRows ?? []), ...(finishedRows ?? [])]);
+  return json({
+    open: summaries.slice(0, openRows?.length ?? 0),
+    live: summaries.slice(openRows?.length ?? 0, (openRows?.length ?? 0) + (liveRows?.length ?? 0)),
+    finished: summaries.slice((openRows?.length ?? 0) + (liveRows?.length ?? 0)),
+  });
 }
 
 async function createGame(req: Request, me: PlayerRow | null) {
@@ -305,7 +345,18 @@ async function createGame(req: Request, me: PlayerRow | null) {
   const color = body.color === "w" || body.color === "b" ? body.color : Math.random() < 0.5 ? "w" : "b";
   const fen = startFenFor(variant);
   const code = newCode();
-  const inviteeId = body.inviteeId && Number.isInteger(body.inviteeId) ? body.inviteeId : null;
+  let inviteeId: number | null = null;
+  if (body.inviteeId !== undefined && body.inviteeId !== null) {
+    const requestedInvitee = Number(body.inviteeId);
+    if (!Number.isSafeInteger(requestedInvitee) || requestedInvitee < 1 || requestedInvitee === me.id) {
+      return json({ error: "Convite inválido." }, 400);
+    }
+    const relation = unwrap(await database().from("friends").select("id").eq("status", "accepted")
+      .or(`and(from_id.eq.${me.id},to_id.eq.${requestedInvitee}),and(from_id.eq.${requestedInvitee},to_id.eq.${me.id})`)
+      .limit(1).maybeSingle());
+    if (!relation) return json({ error: "Você só pode convidar amigos." }, 403);
+    inviteeId = requestedInvitee;
+  }
   const { error } = await database().from("games").insert({
     code, variant, white_id: color === "w" ? me.id : null, black_id: color === "b" ? me.id : null,
     creator_id: me.id, invitee_id: inviteeId, start_fen: fen, fen, moves: [], status: "waiting",
@@ -350,26 +401,45 @@ async function gameRoute(req: Request, code: string, me: PlayerRow | null) {
     return json({ ok: true });
   }
   if (body.action === "join") {
-    if (row.status !== "waiting") return json({ error: "A partida já começou." }, 409);
+    if (row.status !== "waiting") return json({ error: "A partida já começou ou expirou." }, 409);
+    if (isUnjoinedRoomExpired({
+      status: row.status, createdAt: row.created_at, whiteId: row.white_id, blackId: row.black_id, tournamentId: row.tournament_id,
+    }, Date.now())) {
+      await expireUnjoinedGames();
+      return json({ error: "A sala expirou após 10 minutos sem adversário." }, 409);
+    }
     if (row.creator_id === me.id) return json({ error: "Você criou esta partida; aguarde um adversário." }, 400);
     if (row.invitee_id && row.invitee_id !== me.id) return json({ error: "Convite destinado a outro jogador." }, 403);
     const side = row.white_id ? "black_id" : "white_id";
-    let query = db.from("games").update({ [side]: me.id, status: "active", last_move_at: Date.now(), rated: row.rated && !me.guest })
-      .eq("id", row.id).eq("status", "waiting").select("id");
-    query = query.is(side, null);
-    const joined = unwrap(await query.maybeSingle());
-    return joined ? json({ ok: true, joined: true }) : json({ error: "A partida já começou." }, 409);
+    const joinCutoff = Date.now() - WAITING_ROOM_TTL_MS;
+    const joined = unwrap(await db.from("games").update({
+      [side]: me.id, status: "active", last_move_at: Date.now(), rated: row.rated && !me.guest,
+      revision: row.revision + 1,
+    }).eq("id", row.id).eq("status", "waiting").eq("revision", row.revision)
+      .gt("created_at", joinCutoff).is(side, null).select("id").maybeSingle());
+    if (!joined) return json({ error: "Outro jogador entrou antes de você." }, 409);
+    return json({ ok: true, joined: true });
   }
   if (body.action === "cancel") {
-    if (row.status === "waiting" && row.creator_id === me.id) {
-      const { error } = await db.from("games").delete().eq("id", row.id);
-      if (error) throw error;
-      return json({ ok: true });
+    if (row.status !== "waiting" || row.creator_id !== me.id || (row.white_id !== null && row.black_id !== null)) {
+      return json({ error: "Só o criador pode cancelar uma sala ainda sem adversário." }, 403);
     }
-    return json({ error: "Não é possível cancelar." }, 400);
+    const cancelled = unwrap(await db.from("games").update({
+      status: "cancelled", result: "*", reason: "Sala cancelada pelo criador", draw_offer: null,
+      revision: row.revision + 1,
+    }).eq("id", row.id).eq("status", "waiting").eq("creator_id", me.id).eq("revision", row.revision).select("id").maybeSingle());
+    return cancelled ? json({ ok: true }) : json({ error: "A sala mudou; atualize antes de cancelar." }, 409);
   }
   if (!color) return json({ error: "Você não é jogador desta partida." }, 403);
   if (row.status !== "active") return json({ error: "A partida não está ativa." }, 409);
+  if (body.action !== "move" && row.time_base > 0) {
+    const clocks = remaining(row);
+    const timeoutResult = clocks.w <= 0 ? "0-1" : clocks.b <= 0 ? "1-0" : null;
+    if (timeoutResult) {
+      await finishGame(row, timeoutResult, clocks.w <= 0 ? "Tempo esgotado (Brancas)" : "Tempo esgotado (Pretas)");
+      return json({ error: "A partida terminou por tempo; atualize o estado." }, 409);
+    }
+  }
 
   if (body.action === "move") {
     if (!body.to || typeof body.to !== "string" || !/^[a-p]\d{1,2}$/.test(body.to)) return json({ error: "Lance inválido." }, 400);
@@ -377,28 +447,37 @@ async function gameRoute(req: Request, code: string, me: PlayerRow | null) {
     return "error" in result && result.error ? json({ error: result.error }, 400) : json({ ok: true });
   }
   if (body.action === "resign") {
-    await finishGame(row, color === "w" ? "0-1" : "1-0", "Abandono");
-    return json({ ok: true });
+    const result = color === "w" ? "0-1" : "1-0";
+    const finished = await finishGame(row, result, "Abandono");
+    return finished.status === "finished" && finished.result === result
+      ? json({ ok: true })
+      : json({ error: "A partida mudou; atualize o estado." }, 409);
   }
   if (body.action === "abort") {
+    if (row.tournament_id) return json({ error: "Partidas de torneio não podem ser abortadas; abandone a partida para registrar o resultado." }, 409);
     if (row.moves.length >= 2) return json({ error: "Só é possível abortar antes do 2º lance." }, 400);
-    const { error } = await db.from("games").update({ status: "finished", result: "*", reason: "Partida abortada" }).eq("id", row.id);
-    if (error) throw error;
-    return json({ ok: true });
+    const aborted = unwrap(await db.from("games").update({
+      status: "finished", result: "*", reason: "Partida abortada", draw_offer: null, revision: row.revision + 1,
+    }).eq("id", row.id).eq("status", "active").eq("revision", row.revision).select("id").maybeSingle());
+    return aborted ? json({ ok: true }) : json({ error: "A posição mudou; atualize antes de abortar." }, 409);
   }
   if (body.action === "draw") {
     if (row.draw_offer && row.draw_offer !== color) {
-      await finishGame(row, "1/2-1/2", "Empate por acordo");
-      return json({ ok: true });
+      const finished = await finishGame(row, "1/2-1/2", "Empate por acordo");
+      return finished.status === "finished" && finished.result === "1/2-1/2"
+        ? json({ ok: true })
+        : json({ error: "A partida mudou; atualize o estado." }, 409);
     }
-    const { error } = await db.from("games").update({ draw_offer: color }).eq("id", row.id);
-    if (error) throw error;
-    return json({ ok: true });
+    const offered = unwrap(await db.from("games").update({ draw_offer: color, revision: row.revision + 1 })
+      .eq("id", row.id).eq("status", "active").eq("revision", row.revision).select("id").maybeSingle());
+    return offered ? json({ ok: true }) : json({ error: "A partida mudou; tente novamente." }, 409);
   }
   if (body.action === "decline") {
-    const { error } = await db.from("games").update({ draw_offer: null }).eq("id", row.id);
-    if (error) throw error;
-    return json({ ok: true });
+    const opponentColor = color === "w" ? "b" : "w";
+    if (row.draw_offer !== opponentColor) return json({ error: "Não há oferta de empate do adversário." }, 400);
+    const declined = unwrap(await db.from("games").update({ draw_offer: null, revision: row.revision + 1 })
+      .eq("id", row.id).eq("status", "active").eq("revision", row.revision).select("id").maybeSingle());
+    return declined ? json({ ok: true }) : json({ error: "A partida mudou; tente novamente." }, 409);
   }
   return json({ error: "Ação desconhecida" }, 400);
 }
@@ -456,7 +535,8 @@ async function socialPost(req: Request, me: PlayerRow | null) {
     if (!target) return json({ error: "Jogador não encontrado." }, 404);
     if (target.id === me.id) return json({ error: "Você não pode adicionar a si mesmo." }, 400);
     const relation = unwrap(await db.from("friends").select("*")
-      .or(`and(from_id.eq.${me.id},to_id.eq.${target.id}),and(from_id.eq.${target.id},to_id.eq.${me.id})`).maybeSingle()) as { id: number; from_id: number; to_id: number; status: string } | null;
+      .or(`and(from_id.eq.${me.id},to_id.eq.${target.id}),and(from_id.eq.${target.id},to_id.eq.${me.id})`)
+      .order("id", { ascending: true }).limit(1).maybeSingle()) as { id: number; from_id: number; to_id: number; status: string } | null;
     if (relation) {
       if (relation.status === "pending" && relation.to_id === me.id) {
         const { error } = await db.from("friends").update({ status: "accepted" }).eq("id", relation.id);
@@ -485,7 +565,8 @@ async function socialPost(req: Request, me: PlayerRow | null) {
   if (body.action === "challenge") {
     const friendId = Number(body.friendId);
     const relation = unwrap(await db.from("friends").select("id").eq("status", "accepted")
-      .or(`and(from_id.eq.${me.id},to_id.eq.${friendId}),and(from_id.eq.${friendId},to_id.eq.${me.id})`).maybeSingle());
+      .or(`and(from_id.eq.${me.id},to_id.eq.${friendId}),and(from_id.eq.${friendId},to_id.eq.${me.id})`)
+      .limit(1).maybeSingle());
     if (!relation) return json({ error: "Você só pode desafiar amigos." }, 403);
     const variant = String(body.variant || "standard");
     if (!validVariant(variant)) return json({ error: "Variante inválida." }, 400);
@@ -571,181 +652,116 @@ async function createTournament(req: Request, me: PlayerRow | null) {
   const variant = String(body.variant || "standard");
   if (!validVariant(variant)) return json({ error: "Variante inválida." }, 400);
   const format = body.format === "swiss" ? "swiss" : "elim";
-  const tournament = unwrap(await database().from("tournaments").insert({
-    name, format, variant, time_base: Math.round(Math.max(1, Math.min(60, Number(body.minutes) || 5)) * 60000),
-    inc: Math.max(0, Math.min(30, Number(body.inc) || 0)) * 1000, creator_id: me.id, created_at: Date.now(),
-  }).select("id").single()) as { id: number };
-  const { error } = await database().from("tournament_players").insert({ tid: tournament.id, player_id: me.id });
-  if (error) throw error;
-  return json({ id: tournament.id });
+  const tournamentId = unwrap(await database().rpc("create_tournament", {
+    p_name: name,
+    p_format: format,
+    p_variant: variant,
+    p_time_base: Math.round(Math.max(1, Math.min(60, Number(body.minutes) || 5)) * 60000),
+    p_inc: Math.max(0, Math.min(30, Number(body.inc) || 0)) * 1000,
+    p_creator_id: me.id,
+    p_created_at: Date.now(),
+  })) as number | null;
+  if (!tournamentId) throw new Error("Tournament creation did not return an id.");
+  return json({ id: tournamentId });
 }
 
-async function createMatchGame(tournament: TournamentRow, whiteId: number, blackId: number) {
-  const code = newCode();
-  const fen = startFenFor(tournament.variant);
-  const now = Date.now();
-  const { error } = await database().from("games").insert({
-    code, variant: tournament.variant, white_id: whiteId, black_id: blackId, creator_id: whiteId,
-    start_fen: fen, fen, moves: [], status: "active", time_base: tournament.time_base,
-    inc: tournament.inc, white_ms: tournament.time_base, black_ms: tournament.time_base,
-    last_move_at: now, is_public: true, rated: true, tournament_id: tournament.id, created_at: now,
-  });
-  if (error) throw error;
-  return code;
+function maxRoundsFor(tournament: TournamentRow, count: number) {
+  return tournament.format === "swiss" ? Math.max(2, Math.ceil(Math.log2(count))) : Math.ceil(Math.log2(count));
 }
 
-function shuffle<T>(items: T[]) {
-  const result = [...items];
-  for (let i = result.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
-  }
-  return result;
+async function finishTournamentIfReady(tournamentId: number) {
+  const result = unwrap(await database().rpc("finalize_tournament", { p_tid: tournamentId })) as { finished?: boolean } | null;
+  return result?.finished === true;
 }
 
-async function startRound(tournamentId: number) {
+async function startRound(tournamentId: number, requestedMaxRounds?: number) {
   const db = database();
   const tournament = unwrap(await db.from("tournaments").select("*").eq("id", tournamentId).maybeSingle()) as TournamentRow | null;
-  if (!tournament) return;
-  const round = tournament.round + 1;
-  const players = unwrap(await db.from("tournament_players").select("*").eq("tid", tournamentId)) as { id: number; player_id: number; score: number; eliminated: boolean; had_bye: boolean }[] | null;
-  const eloRows = unwrap(await db.from("players").select("id,elo")) as { id: number; elo: number }[] | null;
-  const elos = new Map((eloRows ?? []).map((player) => [player.id, player.elo]));
-  let pool = (players ?? []).filter((player) => !player.eliminated);
-  const pairs: [number, number | null][] = [];
+  if (!tournament || (tournament.status !== "open" && tournament.status !== "running")) return false;
 
-  if (tournament.format === "elim") {
-    pool = shuffle(pool);
-    for (let i = 0; i < pool.length; i += 2) pairs.push([pool[i].player_id, pool[i + 1]?.player_id ?? null]);
-  } else {
-    const previous = unwrap(await db.from("tournament_matches").select("white_id,black_id").eq("tid", tournamentId)) as { white_id: number; black_id: number | null }[] | null;
-    const met = new Set((previous ?? []).filter((match) => match.black_id !== null).map((match) => [match.white_id, match.black_id].sort((a, b) => a - b).join("-")));
-    pool.sort((a, b) => b.score - a.score || (elos.get(b.player_id) ?? 0) - (elos.get(a.player_id) ?? 0));
-    let rest = [...pool];
-    if (rest.length % 2) {
-      const candidate = [...rest].reverse().find((player) => !player.had_bye) ?? rest[rest.length - 1];
-      rest = rest.filter((player) => player.id !== candidate.id);
-      pairs.push([candidate.player_id, null]);
-      const { error } = await db.from("tournament_players").update({ had_bye: true }).eq("id", candidate.id);
-      if (error) throw error;
-    }
-    while (rest.length) {
-      const first = rest.shift()!;
-      let index = rest.findIndex((second) => !met.has([first.player_id, second.player_id].sort((a, b) => a - b).join("-")));
-      if (index < 0) index = 0;
-      const [second] = rest.splice(index, 1);
-      pairs.push([first.player_id, second.player_id]);
-    }
-  }
+  const participants = unwrap(await db.from("tournament_players").select("*").eq("tid", tournamentId)) as {
+    id: number; player_id: number; score: number; eliminated: boolean; had_bye: boolean;
+  }[] | null;
+  const playerRows = unwrap(await db.from("players").select("id,elo")) as { id: number; elo: number }[] | null;
+  const elos = new Map((playerRows ?? []).map((player) => [player.id, player.elo]));
+  const previousRows = tournament.format === "swiss"
+    ? unwrap(await db.from("tournament_matches").select("white_id,black_id").eq("tid", tournamentId)) as { white_id: number; black_id: number | null }[] | null
+    : [];
+  const pairs = planTournamentRound(
+    tournament.format === "swiss" ? "swiss" : "elim",
+    (participants ?? []).map((player) => ({
+      id: player.id, playerId: player.player_id, score: player.score, eliminated: player.eliminated, hadBye: player.had_bye,
+    })),
+    (previousRows ?? []).map((match) => ({ whiteId: match.white_id, blackId: match.black_id })),
+    elos,
+  );
+  if (!pairs.length) return false;
 
-  const { error: updateError } = await db.from("tournaments").update({ round, status: "running" }).eq("id", tournamentId);
-  if (updateError) throw updateError;
-  for (const [first, second] of pairs) {
-    if (second === null) {
-      const { error: matchError } = await db.from("tournament_matches").insert({ tid: tournamentId, round, white_id: first, black_id: null, result: "1-0" });
-      if (matchError) throw matchError;
-      const current = (players ?? []).find((player) => player.player_id === first);
-      const { error } = await db.from("tournament_players").update({ score: (current?.score ?? 0) + 1 }).eq("tid", tournamentId).eq("player_id", first);
-      if (error) throw error;
-      continue;
-    }
-    const [white, black] = Math.random() < 0.5 ? [first, second] : [second, first];
-    const code = await createMatchGame(tournament, white, black);
-    const { error } = await db.from("tournament_matches").insert({ tid: tournamentId, round, white_id: white, black_id: black, game_code: code });
-    if (error) throw error;
-  }
-  await checkRound(tournamentId);
+  const roundPairs = pairs.map(([first, second]) => {
+    if (second === null) return { whiteId: first, blackId: null };
+    const [whiteId, blackId] = Math.random() < 0.5 ? [first, second] : [second, first];
+    return { whiteId, blackId, code: newCode(), fen: startFenFor(tournament.variant) };
+  });
+  const maxRounds = tournament.status === "open"
+    ? requestedMaxRounds ?? maxRoundsFor(tournament, (participants ?? []).length)
+    : null;
+  const committed = unwrap(await db.rpc("commit_tournament_round", {
+    p_tid: tournamentId,
+    p_expected_round: tournament.round,
+    p_max_rounds: maxRounds,
+    p_pairs: roundPairs,
+  })) as boolean | null;
+  if (committed) await checkRound(tournamentId);
+  return committed === true;
 }
 
 async function checkRound(tournamentId: number) {
+  if (await finishTournamentIfReady(tournamentId)) return;
   const db = database();
   const tournament = unwrap(await db.from("tournaments").select("*").eq("id", tournamentId).maybeSingle()) as TournamentRow | null;
-  if (!tournament || tournament.status === "finished") return;
-  const matches = unwrap(await db.from("tournament_matches").select("*").eq("tid", tournamentId).eq("round", tournament.round)) as { result: string }[] | null;
-  if ((matches ?? []).some((match) => match.result === "*")) return;
-  const players = unwrap(await db.from("tournament_players").select("*").eq("tid", tournamentId)) as { player_id: number; score: number; eliminated: boolean }[] | null;
-  const alive = (players ?? []).filter((player) => !player.eliminated);
-  const finish = async (winnerId: number | null) => {
-    const { error } = await db.from("tournaments").update({ status: "finished", winner_id: winnerId }).eq("id", tournamentId);
-    if (error) throw error;
-    if (winnerId) {
-      const winner = unwrap(await db.from("players").select("xp").eq("id", winnerId).maybeSingle()) as { xp: number } | null;
-      if (winner) {
-        const { error: xpError } = await db.from("players").update({ xp: winner.xp + 150 }).eq("id", winnerId);
-        if (xpError) throw xpError;
-      }
-    }
-  };
-  if (tournament.format === "elim") {
-    if (alive.length <= 1) return finish(alive[0]?.player_id ?? null);
-    return startRound(tournamentId);
-  }
-  if (tournament.round >= tournament.max_rounds) {
-    const elos = unwrap(await db.from("players").select("id,elo")) as { id: number; elo: number }[] | null;
-    const eloMap = new Map((elos ?? []).map((player) => [player.id, player.elo]));
-    const top = [...(players ?? [])].sort((a, b) => b.score - a.score || (eloMap.get(b.player_id) ?? 0) - (eloMap.get(a.player_id) ?? 0))[0];
-    return finish(top?.player_id ?? null);
-  }
-  return startRound(tournamentId);
+  if (!tournament || tournament.status !== "running" || tournament.round < 1) return;
+  const matches = unwrap(await db.from("tournament_matches").select("result")
+    .eq("tid", tournamentId).eq("round", tournament.round)) as { result: string }[] | null;
+  if (!matches?.length || matches.some((match) => match.result === "*")) return;
+  await startRound(tournamentId);
 }
 
 async function onGameFinished(game: GameRow) {
   if (!game.tournament_id || !game.code) return;
-  const db = database();
-  const match = unwrap(await db.from("tournament_matches").select("*").eq("tid", game.tournament_id).eq("game_code", game.code).maybeSingle()) as { id: number; tid: number; white_id: number; black_id: number | null; result: string } | null;
-  if (!match || match.result !== "*") return;
-  const result = game.result === "*" ? "1/2-1/2" : game.result;
-  const { error: matchError } = await db.from("tournament_matches").update({ result }).eq("id", match.id);
-  if (matchError) throw matchError;
-  const tournament = unwrap(await db.from("tournaments").select("format").eq("id", game.tournament_id).maybeSingle()) as { format: string } | null;
-  const addScore = async (playerId: number | null, value: number) => {
-    if (!playerId) return;
-    const player = unwrap(await db.from("tournament_players").select("id,score").eq("tid", game.tournament_id).eq("player_id", playerId).maybeSingle()) as { id: number; score: number } | null;
-    if (!player) return;
-    const { error } = await db.from("tournament_players").update({ score: player.score + value }).eq("id", player.id);
-    if (error) throw error;
-  };
-  if (tournament?.format === "elim") {
-    // Empate: critério Armageddon — as Pretas avançam.
-    const winner = result === "1-0" ? match.white_id : match.black_id;
-    const loser = winner === match.white_id ? match.black_id : match.white_id;
-    await addScore(winner, 1);
-    if (loser) {
-      const { error } = await db.from("tournament_players").update({ eliminated: true }).eq("tid", game.tournament_id).eq("player_id", loser);
-      if (error) throw error;
-    }
-  } else {
-    await addScore(match.white_id, result === "1-0" ? 1 : result === "0-1" ? 0 : 0.5);
-    await addScore(match.black_id, result === "0-1" ? 1 : result === "1-0" ? 0 : 0.5);
-  }
+  // finish_game commits this match result, score, and prize atomically.
   await checkRound(game.tournament_id);
 }
 
 async function tournamentsDelete(req: Request, me: PlayerRow | null) {
-  if (!me) return json({ error: "Não autenticado" }, 401);
+  if (!me) return json({ error: "Entre para excluir torneios." }, 401);
   const id = Number(new URL(req.url).searchParams.get("id"));
-  const tournament = unwrap(await database().from("tournaments").select("*").eq("id", id).maybeSingle()) as TournamentRow | null;
-  if (!tournament || tournament.creator_id !== me.id || tournament.status !== "open") return json({ error: "Não é possível excluir." }, 400);
-  const { error: playersError } = await database().from("tournament_players").delete().eq("tid", id);
-  if (playersError) throw playersError;
-  const { error } = await database().from("tournaments").delete().eq("id", id);
-  if (error) throw error;
-  return json({ ok: true });
+  if (!Number.isSafeInteger(id) || id < 1) return json({ error: "Torneio inválido." }, 400);
+  const deleted = unwrap(await database().rpc("delete_tournament", { p_tid: id, p_creator_id: me.id })) as boolean | null;
+  return deleted
+    ? json({ ok: true })
+    : json({ error: "Só o criador pode excluir um torneio aberto sem partidas ativas." }, 409);
 }
 
 async function tournamentDetail(req: Request, id: number, me: PlayerRow | null) {
+  if (!Number.isSafeInteger(id) || id < 1) return json({ error: "Torneio inválido." }, 400);
   const db = database();
   const tournament = unwrap(await db.from("tournaments").select("*").eq("id", id).maybeSingle()) as TournamentRow | null;
   if (!tournament) return json({ error: "Torneio não encontrado." }, 404);
   if (req.method === "GET") {
-    const [participants, matches, players] = await Promise.all([
-      db.from("tournament_players").select("*").eq("tid", id),
-      db.from("tournament_matches").select("*").eq("tid", id),
-      db.from("players").select("id,name,elo"),
+    const [participants, matches] = await Promise.all([
+      db.from("tournament_players").select("id,tid,player_id,score,eliminated").eq("tid", id),
+      db.from("tournament_matches").select("id,tid,round,white_id,black_id,game_code,result").eq("tid", id),
     ]);
     const participantRows = unwrap(participants) as { id: number; tid: number; player_id: number; score: number; eliminated: boolean }[] | null;
     const matchRows = unwrap(matches) as { id: number; tid: number; round: number; white_id: number; black_id: number | null; game_code: string | null; result: string }[] | null;
-    const playerRows = unwrap(players) as { id: number; name: string; elo: number }[] | null;
+    const playerIds = [...new Set([
+      ...(participantRows ?? []).map((player) => player.player_id),
+      ...(matchRows ?? []).flatMap((match) => [match.white_id, match.black_id]),
+      ...(tournament.winner_id ? [tournament.winner_id] : []),
+    ].filter((playerId): playerId is number => playerId !== null))];
+    const playerRows = playerIds.length
+      ? unwrap(await db.from("players").select("id,name,elo").in("id", playerIds)) as { id: number; name: string; elo: number }[] | null
+      : [];
     const names = new Map((playerRows ?? []).map((player) => [player.id, player]));
     return json({
       tournament: { ...tournamentRow(tournament), title: variantTitle(tournament.variant), winner: tournament.winner_id ? names.get(tournament.winner_id)?.name ?? null : null },
@@ -762,29 +778,22 @@ async function tournamentDetail(req: Request, id: number, me: PlayerRow | null) 
   if (!me) return json({ error: "Entre para participar." }, 401);
   const body = await req.json().catch(() => ({})) as { action?: string };
   if (body.action === "join") {
-    if (tournament.status !== "open") return json({ error: "Inscrições encerradas." }, 400);
-    const { error } = await db.from("tournament_players").insert({ tid: id, player_id: me.id });
-    if (error?.code === "23505") return json({ ok: true });
-    if (error) throw error;
-    return json({ ok: true });
+    const joined = unwrap(await db.rpc("join_tournament", { p_tid: id, p_player_id: me.id })) as boolean | null;
+    return joined ? json({ ok: true }) : json({ error: "Inscrições encerradas." }, 409);
   }
   if (body.action === "leave") {
-    if (tournament.status !== "open") return json({ error: "Inscrições encerradas." }, 400);
-    const { error } = await db.from("tournament_players").delete().eq("tid", id).eq("player_id", me.id);
-    if (error) throw error;
-    return json({ ok: true });
+    const left = unwrap(await db.rpc("leave_tournament", { p_tid: id, p_player_id: me.id })) as boolean | null;
+    return left ? json({ ok: true }) : json({ error: "Inscrições encerradas." }, 409);
   }
   if (body.action === "start") {
     if (tournament.creator_id !== me.id) return json({ error: "Somente o criador inicia o torneio." }, 403);
-    if (tournament.status !== "open") return json({ error: "Torneio já iniciado." }, 400);
+    if (tournament.status !== "open") return json({ error: "Torneio já iniciado." }, 409);
     const participants = unwrap(await db.from("tournament_players").select("id").eq("tid", id)) as { id: number }[] | null;
     const count = participants?.length ?? 0;
     if (count < 2) return json({ error: "São necessários ao menos 2 jogadores." }, 400);
     const maxRounds = tournament.format === "swiss" ? Math.max(2, Math.ceil(Math.log2(count))) : Math.ceil(Math.log2(count));
-    const { error } = await db.from("tournaments").update({ max_rounds: maxRounds }).eq("id", id);
-    if (error) throw error;
-    await startRound(id);
-    return json({ ok: true });
+    const started = await startRound(id, maxRounds);
+    return started ? json({ ok: true }) : json({ error: "O torneio mudou durante a inicialização. Atualize e tente novamente." }, 409);
   }
   return json({ error: "Ação desconhecida" }, 400);
 }
@@ -794,6 +803,47 @@ async function tournamentsRoute(req: Request, me: PlayerRow | null) {
   if (req.method === "POST") return createTournament(req, me);
   if (req.method === "DELETE") return tournamentsDelete(req, me);
   return json({ error: "Método não permitido." }, 405);
+}
+
+async function notificationsRoute(req: Request, me: PlayerRow | null) {
+  if (!me) return json({ error: "Entre para consultar notificações." }, 401);
+  const db = database();
+  if (req.method === "GET") {
+    const rows = unwrap(await db.from("notifications")
+      .select("id,kind,title,body,href,created_at,read_at")
+      .eq("recipient_id", me.id).order("created_at", { ascending: false }).order("id", { ascending: false }).limit(40)) as {
+        id: number; kind: string; title: string; body: string; href: string; created_at: number; read_at: number | null;
+      }[] | null;
+    const unread = await db.from("notifications").select("id", { count: "exact", head: true })
+      .eq("recipient_id", me.id).is("read_at", null);
+    if (unread.error) throw unread.error;
+    return json({
+      notifications: (rows ?? []).map((item) => ({
+        id: item.id, kind: item.kind, title: item.title, body: item.body, href: item.href,
+        createdAt: item.created_at, readAt: item.read_at,
+      })),
+      unread: unread.count ?? 0,
+    });
+  }
+  if (req.method !== "POST") return json({ error: "Método não permitido." }, 405);
+  const body = await req.json().catch(() => null) as { action?: string; id?: number } | null;
+  if (!body) return json({ error: "JSON inválido." }, 400);
+  const now = Date.now();
+  if (body.action === "read") {
+    const id = Number(body.id);
+    if (!Number.isSafeInteger(id) || id < 1) return json({ error: "Notificação inválida." }, 400);
+    const { error } = await db.from("notifications").update({ read_at: now })
+      .eq("id", id).eq("recipient_id", me.id).is("read_at", null);
+    if (error) throw error;
+    return json({ ok: true });
+  }
+  if (body.action === "read-all") {
+    const { error } = await db.from("notifications").update({ read_at: now })
+      .eq("recipient_id", me.id).is("read_at", null);
+    if (error) throw error;
+    return json({ ok: true });
+  }
+  return json({ error: "Ação desconhecida." }, 400);
 }
 
 async function health() {
@@ -825,6 +875,7 @@ async function route(req: Request): Promise<Response> {
     if (req.method === "GET") return await socialGet(me);
     if (req.method === "POST") return await socialPost(req, me);
   }
+  if (path === "/api/notifications") return await notificationsRoute(req, me);
   if (path === "/api/creations") return await creationsRoute(req, me);
   if (path === "/api/tournaments") return await tournamentsRoute(req, me);
   const tournamentMatch = path.match(/^\/api\/tournaments\/([^/]+)$/);

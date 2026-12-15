@@ -15,7 +15,7 @@ Requisitos: Node 22+ e um projeto Supabase. A URL e a publishable key são ident
 
 ### Supabase: banco, Edge Function e Realtime
 
-O schema fica em `supabase/migrations/`: `20261214194207_ultimate_chess_core.sql` cria os perfis ligados ao Supabase Auth, tabelas do jogo, triggers, RLS e publicação Realtime; `20261214211212_username_auth_recovery.sql` adiciona, sem apagar dados, buckets privados de rate limit e hashes de códigos de recuperação. Para aplicar mudanças em um projeto Supabase com o CLI instalado e vinculado:
+O schema fica em `supabase/migrations/`: `20261214194207_ultimate_chess_core.sql` cria os perfis ligados ao Supabase Auth, tabelas do jogo, triggers, RLS e publicação Realtime; `20261214211212_username_auth_recovery.sql` adiciona, sem apagar dados, buckets privados de rate limit e hashes de códigos de recuperação; `20261214230000_multiplayer_tournaments_notifications.sql` adiciona revisões/CAS, gravação de lance e conclusão terminal na mesma transação, RPCs protegidas para torneios, notificações persistentes e expiração de salas sem adversário após 10 minutos. Para aplicar mudanças em um projeto Supabase com o CLI instalado e vinculado:
 
 ```bash
 supabase link --project-ref ofaowctvgryrqbxsjnie
@@ -48,8 +48,9 @@ O workflow `.github/workflows/deploy.yml` publica uma exportação estática em 
 | **Aberturas** | 23 aberturas, variações, armadilhas, ideias, prós/contras, treino de memorização e repertório. Todos os lances validados por `scripts/test-content.ts`. |
 | **Análise** | Stockfish no navegador: avaliação, MultiPV, profundidade, gráfico, precisão, classificação (imprecisão/erro/blunder), oportunidades perdidas, importar/exportar PGN, análise de FEN. |
 | **3D** | Three.js: tabuleiro/peças procedurais (geometria lathe), câmera orbital, zoom, vistas, sombras, animações de movimento/captura, seleção, destaque de lances, cenários. Qualquer variante (W×H) funciona em 3D; o 2D é a alternativa leve. |
-| **Multiplayer** | Salas com código/link, públicas/privadas, convites a amigos, relógio no servidor, validação de lances no servidor, oferta de empate, abandono, chat, espectadores, ELO, replays. |
-| **Torneios** | Eliminatório e suíço reais (partidas multiplayer), ranking de temporada. |
+| **Recuperação local** | Até 10 partidas locais salvas no navegador com configuração, lances e relógios; replay validado ao retomar e desconto do tempo decorrido. Não substitui nem sobrescreve estado de partidas remotas. |
+| **Multiplayer** | Salas com código/link, públicas/privadas, convites a amigos, relógio no servidor, lances/resultado e estatísticas protegidos por revisão e compare-and-swap, oferta de empate, abandono, chat, espectadores, notificações persistentes e expiração segura após 10 minutos sem adversário. |
+| **Torneios** | Eliminatório e suíço reais com pareamentos sem revanche quando possível, bye distribuído e gravação transacional de confrontos/resultados; ranking de temporada e notificações. |
 | **Comunidade/Progressão** | Chat global, amigos, ranking, galeria de criações, XP/níveis, conquistas, missões diárias, campanha de 6 fases. |
 | **Personalização** | 6 temas completos (original, verde competitivo, verde minimalista, madeira, profissional e premium), 12 tabuleiros, 17 conjuntos de peças, 17 cenários, criador/importador/exportador de temas e coleções de peças, importação de SVG próprio por peça com limpeza de conteúdo ativo e limites de tamanho, preferências de partida padrão, sons (WebAudio), animações, coordenadas, atalhos e modo compacto. Temas, coleções e preferências ficam salvos no navegador. |
 
@@ -69,6 +70,9 @@ O workflow `.github/workflows/deploy.yml` publica uma exportação estática em 
 ```bash
 npm run test:auth                 # normalização de username e aleatoriedade/formato dos códigos
 npm run test:security             # autorização de salas privadas e entropia dos códigos de sala
+npm run test:api-cors              # preflight, origens, métodos e cabeçalhos das APIs
+npm run test:recovery-tournaments  # recuperação local, expiração de salas e pareamentos
+npm run typecheck && npm run lint
 npx tsx scripts/test-rules.ts     # perft, comparação com chess.js, partidas aleatórias de todas as variantes
 npx tsx scripts/test-content.ts   # lições e aberturas (legalidade + Stockfish)
 npx tsx scripts/test-appearance.ts # temas, tabuleiros, coleções e presença dos SVGs

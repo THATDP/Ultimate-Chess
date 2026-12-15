@@ -17,8 +17,8 @@ interface Cr { id: number; name: string; authorName: string; data: string; likes
 export default function Community() {
   const { me, refresh, error: meError } = useMe();
   const router = useRouter();
-  const { data, loading, error, reload } = usePoll<Soc>(!ONLINE_ENABLED ? null : "/api/social", 2500);
-  const { data: cr, loading: crLoading, error: crError, reload: reloadCr } = usePoll<{ creations: Cr[] }>(!ONLINE_ENABLED ? null : "/api/creations", 8000);
+  const { data, loading, error, reload } = usePoll<Soc>(!ONLINE_ENABLED ? null : "/api/social", 10_000);
+  const { data: cr, loading: crLoading, error: crError, reload: reloadCr } = usePoll<{ creations: Cr[] }>(!ONLINE_ENABLED ? null : "/api/creations", 30_000);
   const [tab, setTab] = useState("chat");
   const [text, setText] = useState("");
   const [fname, setFname] = useState("");
