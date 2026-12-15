@@ -644,7 +644,10 @@ async function main() {
     }
 
     failedPhase = "complete the real two-account online game flow";
-    const summary = "Two distinct Supabase users signed in through the published UI; friendship; A created a private challenge; B received/accepted it; both joined one board; server rejected an out-of-turn move; eight persisted legal plies; Realtime delivery both ways; actual browser refresh; disconnect/reconnect; UI moves synchronized both ways.";
+    const browserSite = process.env.ONLINE_E2E_SITE_SOURCE === "branch-build"
+      ? "current GitHub Pages static build served locally"
+      : "published GitHub Pages UI";
+    const summary = `Two distinct Supabase users signed in through the ${browserSite}; friendship; A created a private challenge; B received/accepted it; both joined one board; server rejected an out-of-turn move; eight persisted legal plies; Realtime delivery both ways; actual browser refresh; disconnect/reconnect; UI moves synchronized both ways.`;
     console.log(`ONLINE GAMES E2E PASSED: ${summary}`);
     console.log(`::notice title=ONLINE_GAMES_E2E_PASSED::${summary}`);
   } catch (error) {
